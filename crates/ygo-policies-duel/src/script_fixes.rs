@@ -63,6 +63,12 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // its chain link, as Junk Collector keeps it; a selection of none copies
     // nothing; a target is checked with the card.
     ("c22628574.lua", include_str!("../scripts/c22628574.lua")),
+    // Gauntlet Warrior: at the end of the Damage Step it resets the ATK and DEF it gave,
+    // and the ATK's can be gone before: one gone is passed by.
+    ("c79337169.lua", include_str!("../scripts/c79337169.lua")),
+    // Human-Wave Tactics: a player's count of its Normal monsters destroyed by battle
+    // can be none yet when one is counted, and was added to as a number: none counts as 0.
+    ("c30353551.lua", include_str!("../scripts/c30353551.lua")),
 ];
 
 #[cfg(test)]
@@ -202,6 +208,31 @@ mod tests {
                     49,
                     &["\tlocal te=e:GetLabelObject()"],
                     &["\tlocal te=s[Duel.GetCurrentChain()]"],
+                ),
+            ],
+        ),
+        (
+            "c79337169.lua",
+            &[
+                (
+                    50,
+                    &["\te2:Reset()"],
+                    &["\tif not e2:IsDeleted() then e2:Reset() end"],
+                ),
+            ],
+        ),
+        (
+            "c30353551.lua",
+            &[
+                (
+                    40,
+                    &["\t\ts[a:GetControler()]=s[a:GetControler()]+1"],
+                    &["\t\ts[a:GetControler()]=(s[a:GetControler()] or 0)+1"],
+                ),
+                (
+                    43,
+                    &["\t\ts[d:GetControler()]=s[d:GetControler()]+1"],
+                    &["\t\ts[d:GetControler()]=(s[d:GetControler()] or 0)+1"],
                 ),
             ],
         ),
