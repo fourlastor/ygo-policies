@@ -63,12 +63,54 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // its chain link, as Junk Collector keeps it; a selection of none copies
     // nothing; a target is checked with the card.
     ("c22628574.lua", include_str!("../scripts/c22628574.lua")),
-    // Gauntlet Warrior: at the end of the Damage Step it resets the ATK and DEF it gave,
-    // and the ATK's can be gone before: one gone is passed by.
+    // Gauntlet Warrior: at the end of the Damage Step it resets the DEF and ATK it gave,
+    // the ATK's kept by the DEF's, and either can be gone by then (an ATK or DEF set
+    // final takes with it what was added to it before: Shrink, Blackwing - Gale the
+    // Whirlwind): one gone is passed by.
     ("c79337169.lua", include_str!("../scripts/c79337169.lua")),
     // Human-Wave Tactics: a player's count of its Normal monsters destroyed by battle
     // can be none yet when one is counted, and was added to as a number: none counts as 0.
     ("c30353551.lua", include_str!("../scripts/c30353551.lua")),
+    // Star Blast pays its cost in multiples of 500 as it is activated, and the costs
+    // of activating it can leave less than 500 to pay (two Chain Energies, each
+    // checked alone when the activation is): it asked for one of no numbers. It then
+    // pays nothing and resolves on nothing.
+    ("c67196946.lua", include_str!("../scripts/c67196946.lua")),
+    // Batteryman Fuel Cell, Exiled Force, Domino Effect, Second Booster and Shock
+    // Troops of the Ice Barrier: the monster their cost takes can take with it the
+    // only card they could target (Widespread Dud, held to both, is destroyed as one
+    // leaves and destroys the other as it goes), and what they then resolve on is
+    // none, read as a card.
+    ("c74730899.lua", include_str!("../scripts/c74730899.lua")),
+    ("c74131780.lua", include_str!("../scripts/c74131780.lua")),
+    ("c32663969.lua", include_str!("../scripts/c32663969.lua")),
+    ("c88032368.lua", include_str!("../scripts/c88032368.lua")),
+    ("c38528901.lua", include_str!("../scripts/c38528901.lua")),
+    // Serial Spell plays the operation of the Normal Spell it is chained to, and one
+    // can have none (Nightmare's Steelcage): none is played as nothing.
+    ("c49398568.lua", include_str!("../scripts/c49398568.lua")),
+    // Level Up! sends an LV monster as it is activated, one whose next LV it can
+    // Special Summon from the hand or Deck, and the costs of activating it can take
+    // that away (Chain Energy's 500 Life Points leaving none, after which its cost of
+    // a Special Summon from the hand cannot be paid): the monster picked was none,
+    // read as a card. It then sends nothing and resolves on nothing.
+    ("c25290459.lua", include_str!("../scripts/c25290459.lua")),
+    // The Lady in Wight asks which card an effect it may be unaffected by comes
+    // from, and an effect no card holds has no handler (Riryoku's halving, which the
+    // engine does not register on a monster it makes unaffected, asked about after):
+    // the card that made it is asked, as CardScripts' filters of the kind ask.
+    ("c40991587.lua", include_str!("../scripts/c40991587.lua")),
+    // Lightforce Sword: the effect by which Pyro Clock of Destiny moves its count on
+    // keeps the count's effect, which the engine deletes when the count ends or its
+    // card leaves, and Pyro Clock was then handed a deleted effect. One deleted is
+    // passed by, as none was.
+    ("c49587034.lua", include_str!("../scripts/c49587034.lua")),
+    // Raging Cloudian reads the Cloudians it may Special Summon from its effect's
+    // label object, and a card that copies it is checked with the copier's effect in
+    // its place (Fake Feather, looking at the Normal Traps in its opponent's
+    // Graveyard), which holds no such group: then it cannot be activated, as none of
+    // its Cloudians are the copier's to Special Summon.
+    ("c23639291.lua", include_str!("../scripts/c23639291.lua")),
 ];
 
 #[cfg(test)]
@@ -215,9 +257,9 @@ mod tests {
             "c79337169.lua",
             &[
                 (
-                    50,
-                    &["\te2:Reset()"],
-                    &["\tif not e2:IsDeleted() then e2:Reset() end"],
+                    47,
+                    &["\tlocal e1=e:GetLabelObject()", "\tlocal e2=e1:GetLabelObject()", "\te1:Reset()", "\te2:Reset()"],
+                    &["\tlocal e1=e:GetLabelObject()", "\tif not e1:IsDeleted() then", "\t\tlocal e2=e1:GetLabelObject()", "\t\te1:Reset()", "\t\tif not e2:IsDeleted() then e2:Reset() end", "\tend"],
                 ),
             ],
         ),
@@ -233,6 +275,121 @@ mod tests {
                     43,
                     &["\t\ts[d:GetControler()]=s[d:GetControler()]+1"],
                     &["\t\ts[d:GetControler()]=(s[d:GetControler()] or 0)+1"],
+                ),
+            ],
+        ),
+        (
+            "c67196946.lua",
+            &[
+                (
+                    45,
+                    &["\tDuel.Hint(HINT_SELECTMSG,tp,aux.Stringid(id,0))"],
+                    &["\tif #t==0 then return end", "\tDuel.Hint(HINT_SELECTMSG,tp,aux.Stringid(id,0))"],
+                ),
+                (
+                    51,
+                    &["\tlocal ct=Duel.GetChainInfo(0,CHAININFO_TARGET_PARAM)"],
+                    &["\tlocal ct=Duel.GetChainInfo(0,CHAININFO_TARGET_PARAM)", "\tif ct==0 then return end"],
+                ),
+            ],
+        ),
+        (
+            "c74730899.lua",
+            &[
+                (
+                    53,
+                    &["\tif tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c74131780.lua",
+            &[
+                (
+                    26,
+                    &["\tif tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c32663969.lua",
+            &[
+                (
+                    46,
+                    &["\tif tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c88032368.lua",
+            &[
+                (
+                    25,
+                    &["\tif tc:IsRelateToEffect(e) and tc:IsPosition(POS_FACEUP_ATTACK) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) and tc:IsPosition(POS_FACEUP_ATTACK) then"],
+                ),
+            ],
+        ),
+        (
+            "c38528901.lua",
+            &[
+                (
+                    32,
+                    &["\tif not (tc:IsRelateToEffect(e) and tc:IsFaceup() and tc:IsAttribute(ATTRIBUTE_WATER) and Duel.Destroy(tc,REASON_EFFECT)>0) then return end"],
+                    &["\tif not (tc and tc:IsRelateToEffect(e) and tc:IsFaceup() and tc:IsAttribute(ATTRIBUTE_WATER) and Duel.Destroy(tc,REASON_EFFECT)>0) then return end"],
+                ),
+            ],
+        ),
+        (
+            "c49398568.lua",
+            &[
+                (
+                    40,
+                    &["\tfop(e,tp,eg,ep,ev,re,r,rp)"],
+                    &["\tif fop then fop(e,tp,eg,ep,ev,re,r,rp) end"],
+                ),
+            ],
+        ),
+        (
+            "c25290459.lua",
+            &[
+                (
+                    35,
+                    &["\tlocal g=Duel.SelectMatchingCard(tp,s.costfilter,tp,LOCATION_MZONE,0,1,1,nil,e,tp)"],
+                    &["\tlocal g=Duel.SelectMatchingCard(tp,s.costfilter,tp,LOCATION_MZONE,0,1,1,nil,e,tp)", "\tif #g==0 then return end"],
+                ),
+            ],
+        ),
+        (
+            "c40991587.lua",
+            &[
+                (
+                    37,
+                    &["\treturn te:IsSpellTrapEffect() and not te:GetHandler():IsCode(4064256)"],
+                    &["\treturn te:IsSpellTrapEffect() and not te:GetOwner():IsCode(4064256)"],
+                ),
+            ],
+        ),
+        (
+            "c49587034.lua",
+            &[
+                (
+                    51,
+                    &["\tif not e:GetLabelObject() then e:Reset() return end"],
+                    &["\tif not e:GetLabelObject() or e:GetLabelObject():IsDeleted() then e:Reset() return end"],
+                ),
+            ],
+        ),
+        (
+            "c23639291.lua",
+            &[
+                (
+                    53,
+                    &["\tlocal g=e:GetLabelObject():Filter(s.cfilter,nil,e,tp)"],
+                    &["\tlocal lg=e:GetLabelObject()", "\tif type(lg)~=\"Group\" then return false end", "\tlocal g=lg:Filter(s.cfilter,nil,e,tp)"],
                 ),
             ],
         ),

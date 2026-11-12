@@ -45,8 +45,10 @@ function s.operation(e,tp,eg,ep,ev,re,r,rp)
 end
 function s.resetop(e,tp,eg,ep,ev,re,r,rp)
 	local e1=e:GetLabelObject()
-	local e2=e1:GetLabelObject()
-	e1:Reset()
-	if not e2:IsDeleted() then e2:Reset() end
+	if not e1:IsDeleted() then
+		local e2=e1:GetLabelObject()
+		e1:Reset()
+		if not e2:IsDeleted() then e2:Reset() end
+	end
 	e:Reset()
 end
