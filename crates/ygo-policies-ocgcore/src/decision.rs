@@ -656,7 +656,10 @@ pub fn prompt(message: &Message, obs: &Observation, selection_hint: u64, db: &dy
         }
         AnnounceCard { player, filter } => {
             p = Prompt::new(DecisionKind::Announce);
-            for card in db.all().filter(|c| announce::matches(c, filter)).take(MAX_CHOICES) {
+            // The pool's names the engine's filter allows, by their code: the
+            // same names in the same order every time.
+            let pool = announce::nameable().iter().filter_map(|code| db.card(*code));
+            for card in pool.filter(|c| announce::matches(c, filter)).take(MAX_CHOICES) {
                 let named = Member {
                     at: CardRef { controller: *player, location: Location::Other, sequence: 0 },
                     code: Some(card.code),
@@ -666,7 +669,7 @@ pub fn prompt(message: &Message, obs: &Observation, selection_hint: u64, db: &dy
                 p.push(with_card(ChoiceKind::Announce, named, card.code as u64), card.code.to_le_bytes().to_vec());
             }
             if p.decision.choices.is_empty() {
-                return Err(error("card announcement needs a card database that can list its cards"));
+                return Err(error("card announcement needs a card database holding the pool's cards"));
             }
         }
         RockPaperScissors { .. } => {
@@ -714,6 +717,39 @@ mod tests {
         }
         crate::Seat::new(Box::new(LastChoice),
             std::sync::Arc::new(ygo_policies::cards::MemoryCards::default()), Some(player))
+    }
+
+    #[test]
+    fn a_card_is_named_from_the_pool_in_the_order_of_its_codes() {
+        // Three monsters of the pool and one no deck of the pool holds, kept
+        // in no order: the prompt offers the pool's, by their codes, and
+        // nothing else, whatever order the database lists its cards in.
+        let pool = announce::nameable();
+        assert!(pool.windows(2).all(|pair| pair[0] < pair[1]), "the pool's codes are sorted, each once");
+        let picked = [pool[pool.len() - 1], pool[0], pool[pool.len() / 2]];
+        let outside = (1u32..).find(|code| pool.binary_search(code).is_err()).unwrap();
+        let monster = |code: u32| {
+            (code, ygo_policies::cards::CardData { code, kind: ygo_policies::cards::types::MONSTER, ..Default::default() })
+        };
+        let cards = ygo_policies::cards::MemoryCards(picked.iter().copied().chain([outside]).map(monster).collect());
+        struct First;
+        impl ygo_policies::agent::Policy for First {
+            fn choose(&mut self, _: &Observation, _: &Decision) -> usize {
+                0
+            }
+        }
+        let mut seat = crate::Seat::new(Box::new(First), std::sync::Arc::new(cards), Some(0));
+        // A monster's name: TYPE_MONSTER, then the filter's IS_TYPE.
+        let message =
+            Writer::default().u8(crate::wire::msg::ANNOUNCE_CARD).u8(0).u8(2).u64(1).u64(0x4000_0102_0000_0000).0;
+        seat.feed(&message).unwrap();
+        let answer = seat.last_answer().unwrap();
+        let named: Vec<u32> =
+            answer.decision.choices.iter().map(|choice| choice.card.unwrap().code.unwrap()).collect();
+        let mut expected = picked.to_vec();
+        expected.sort_unstable();
+        assert_eq!(named, expected);
+        assert_eq!(answer.responses[0], expected[0].to_le_bytes().to_vec());
     }
 
     #[test]
