@@ -55,6 +55,14 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // Ultimate Obedient Fiend: what it is to resolve on may be none, and is read as a card (a target
     // the engine found none to give, a card gone before it resolves).
     ("c32240937.lua", include_str!("../scripts/c32240937.lua")),
+    // Fake Feather keeps the Normal Trap's effect it copies as its own effect's
+    // label object, then plays that Trap's target on its own effect, and a Trap
+    // that keeps something there in turn leaves it no effect to resolve; it
+    // reads the first card of a selection that may hold none; and it checks a
+    // new target with `true` in the card's place. The copied effect is kept by
+    // its chain link, as Junk Collector keeps it; a selection of none copies
+    // nothing; a target is checked with the card.
+    ("c22628574.lua", include_str!("../scripts/c22628574.lua")),
 ];
 
 #[cfg(test)]
@@ -176,6 +184,26 @@ mod tests {
                 &["\tif bc:IsType(TYPE_EFFECT) and bc:IsStatus(STATUS_BATTLE_DESTROYED) then"],
                 &["\tif bc and bc:IsType(TYPE_EFFECT) and bc:IsStatus(STATUS_BATTLE_DESTROYED) then"],
             )],
+        ),
+        (
+            "c22628574.lua",
+            &[
+                (
+                    31,
+                    &["\t\tlocal te=e:GetLabelObject()", "\t\tlocal tg=te:GetTarget()", "\t\treturn tg and tg(e,tp,eg,ep,ev,re,r,rp,1,true)"],
+                    &["\t\tlocal te=s[Duel.GetCurrentChain()]", "\t\tlocal tg=te and te:GetTarget()", "\t\treturn tg and tg(e,tp,eg,ep,ev,re,r,rp,1,chkc)"],
+                ),
+                (
+                    39,
+                    &["\tif not g then return false end", "\tlocal te,eg,ep,ev,re,r,rp=g:GetFirst():CheckActivateEffect(false,true,true)", "\te:SetLabelObject(te)"],
+                    &["\ts[Duel.GetCurrentChain()]=nil", "\tlocal tc=g and g:GetFirst()", "\tif not tc then return end", "\tlocal te,eg,ep,ev,re,r,rp=tc:CheckActivateEffect(false,true,true)", "\ts[Duel.GetCurrentChain()]=te"],
+                ),
+                (
+                    49,
+                    &["\tlocal te=e:GetLabelObject()"],
+                    &["\tlocal te=s[Duel.GetCurrentChain()]"],
+                ),
+            ],
         ),
     ];
 
