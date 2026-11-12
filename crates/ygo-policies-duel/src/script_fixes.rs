@@ -10,9 +10,12 @@
 
 /// A script's file name, and the script played under it.
 pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
-    // None now. The last, Batteryman Fuel Cell's (a cost that could take away
-    // the only card it could target), is CardScripts' own since its pin holds
-    // `188c4b93`, ProjectIgnis/CardScripts#1281.
+    // Planet Pollutant Virus keeps the effect that counts its three turns in
+    // a list it reads at the end of every turn, and the engine deletes that
+    // effect at the third of the opponent's End Phases, before the turn ends:
+    // the list then hands over a deleted effect. One it has deleted is
+    // passed by; its three effects are reset with it.
+    ("c39163598.lua", include_str!("../scripts/c39163598.lua")),
 ];
 
 #[cfg(test)]
@@ -22,7 +25,14 @@ mod tests {
     /// The lines each fix mends, a run of them at a time: the number of the
     /// run's first line, CardScripts' lines and the lines played in their
     /// place.
-    const MENDED: &[(&str, &[(usize, &[&str], &[&str])])] = &[];
+    const MENDED: &[(&str, &[(usize, &[&str], &[&str])])] = &[(
+        "c39163598.lua",
+        &[(
+            19,
+            &["\t\t\t\tif Duel.GetTurnPlayer()~=te:GetOwnerPlayer() then"],
+            &["\t\t\t\tif not te:IsDeleted() and Duel.GetTurnPlayer()~=te:GetOwnerPlayer() then"],
+        )],
+    )];
 
     #[test]
     fn a_fix_is_its_card_scripts_script_with_the_lines_it_mends() {
