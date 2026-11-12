@@ -16,6 +16,45 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // the list then hands over a deleted effect. One it has deleted is
     // passed by; its three effects are reset with it.
     ("c39163598.lua", include_str!("../scripts/c39163598.lua")),
+    // Beast Rising: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c84962466.lua", include_str!("../scripts/c84962466.lua")),
+    // Mind Control: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c37520316.lua", include_str!("../scripts/c37520316.lua")),
+    // Neo Flamvell Shaman: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c39761138.lua", include_str!("../scripts/c39761138.lua")),
+    // Pyro Clock of Destiny: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c1082946.lua", include_str!("../scripts/c1082946.lua")),
+    // Dark Diviner: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c31919988.lua", include_str!("../scripts/c31919988.lua")),
+    // Orbital Bombardment: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c96875080.lua", include_str!("../scripts/c96875080.lua")),
+    // Lord British Space Fighter: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c35514096.lua", include_str!("../scripts/c35514096.lua")),
+    // Infestation Wave: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c18816758.lua", include_str!("../scripts/c18816758.lua")),
+    // Mei-Kou, Master of Barriers: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c47731128.lua", include_str!("../scripts/c47731128.lua")),
+    // Ally of Justice Unlimiter: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c82377606.lua", include_str!("../scripts/c82377606.lua")),
+    // Gift of the Martyr: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c98792570.lua", include_str!("../scripts/c98792570.lua")),
+    // Enemy Controller: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c98045062.lua", include_str!("../scripts/c98045062.lua")),
+    // Ultimate Obedient Fiend: what it is to resolve on may be none, and is read as a card (a target
+    // the engine found none to give, a card gone before it resolves).
+    ("c32240937.lua", include_str!("../scripts/c32240937.lua")),
 ];
 
 #[cfg(test)]
@@ -25,14 +64,120 @@ mod tests {
     /// The lines each fix mends, a run of them at a time: the number of the
     /// run's first line, CardScripts' lines and the lines played in their
     /// place.
-    const MENDED: &[(&str, &[(usize, &[&str], &[&str])])] = &[(
+    const MENDED: &[(&str, &[(usize, &[&str], &[&str])])] = &[
+    (
         "c39163598.lua",
         &[(
             19,
             &["\t\t\t\tif Duel.GetTurnPlayer()~=te:GetOwnerPlayer() then"],
             &["\t\t\t\tif not te:IsDeleted() and Duel.GetTurnPlayer()~=te:GetOwnerPlayer() then"],
         )],
-    )];
+    ),
+        (
+            "c84962466.lua",
+            &[(
+                45,
+                &["\tif tc:IsRelateToEffect(e) and tc:IsFaceup() and tc:IsControler(tp)"],
+                &["\tif tc and tc:IsRelateToEffect(e) and tc:IsFaceup() and tc:IsControler(tp)"],
+            )],
+        ),
+        (
+            "c37520316.lua",
+            &[(
+                25,
+                &["\tif tc:IsRelateToEffect(e) and Duel.GetControl(tc,tp,PHASE_END,1)~=0 then"],
+                &["\tif tc and tc:IsRelateToEffect(e) and Duel.GetControl(tc,tp,PHASE_END,1)~=0 then"],
+            )],
+        ),
+        (
+            "c39761138.lua",
+            &[(
+                41,
+                &["\tif tc:IsRelateToEffect(e) then"],
+                &["\tif tc and tc:IsRelateToEffect(e) then"],
+            )],
+        ),
+        (
+            "c1082946.lua",
+            &[(
+                20,
+                &["\tlocal eff={tc:GetCardEffect(id)}"],
+                &["\tif not tc then return end", "\tlocal eff={tc:GetCardEffect(id)}"],
+            )],
+        ),
+        (
+            "c31919988.lua",
+            &[(
+                46,
+                &["\tif not c:IsRelateToEffect(e) or c:IsFacedown() or tc:IsFacedown() or not tc:IsRelateToEffect(e)"],
+                &["\tif not c:IsRelateToEffect(e) or c:IsFacedown() or not tc or tc:IsFacedown() or not tc:IsRelateToEffect(e)"],
+            )],
+        ),
+        (
+            "c96875080.lua",
+            &[(
+                39,
+                &["\tif tc:IsRelateToEffect(e) then"],
+                &["\tif tc and tc:IsRelateToEffect(e) then"],
+            )],
+        ),
+        (
+            "c35514096.lua",
+            &[(
+                61,
+                &["\t\tif tc:IsRelateToEffect(e) and tc:IsFacedown() then"],
+                &["\t\tif tc and tc:IsRelateToEffect(e) and tc:IsFacedown() then"],
+            )],
+        ),
+        (
+            "c18816758.lua",
+            &[(
+                36,
+                &["\tif tc:IsRelateToEffect(e) then"],
+                &["\tif tc and tc:IsRelateToEffect(e) then"],
+            )],
+        ),
+        (
+            "c47731128.lua",
+            &[(
+                29,
+                &["\tif tc:IsRelateToEffect(e) then"],
+                &["\tif tc and tc:IsRelateToEffect(e) then"],
+            )],
+        ),
+        (
+            "c82377606.lua",
+            &[(
+                26,
+                &["\tif tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
+                &["\tif tc and tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
+            )],
+        ),
+        (
+            "c98792570.lua",
+            &[(
+                40,
+                &["\tif tc:IsFaceup() and tc:IsRelateToEffect(e) then"],
+                &["\tif tc and tc:IsFaceup() and tc:IsRelateToEffect(e) then"],
+            )],
+        ),
+        (
+            "c98045062.lua",
+            &[(
+                67,
+                &["\tif not (tc:IsRelateToEffect(e) and tc:IsFaceup() and tc:IsControler(1-tp)) then return end"],
+                &["\tif not (tc and tc:IsRelateToEffect(e) and tc:IsFaceup() and tc:IsControler(1-tp)) then return end"],
+            )],
+        ),
+        (
+            "c32240937.lua",
+            &[(
+                25,
+                &["\tif bc:IsType(TYPE_EFFECT) and bc:IsStatus(STATUS_BATTLE_DESTROYED) then"],
+                &["\tif bc and bc:IsType(TYPE_EFFECT) and bc:IsStatus(STATUS_BATTLE_DESTROYED) then"],
+            )],
+        ),
+    ];
 
     #[test]
     fn a_fix_is_its_card_scripts_script_with_the_lines_it_mends() {
