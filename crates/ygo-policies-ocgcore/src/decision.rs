@@ -227,6 +227,37 @@ pub struct Sequential {
     /// `(exact, target)` for sum prompts: `exact` bounds the count and needs
     /// the exact total, otherwise at least the target without spare material.
     pub sum: Option<(bool, i64)>,
+    /// For a tribute (`MSG_SELECT_TRIBUTE`), the tributes the cards must pay
+    /// together, the engine's `min`: a card pays its value, the engine's
+    /// `release_param`, two or three for a card that counts as that many
+    /// tributes and one otherwise. OCGCore takes any answer of no more than
+    /// `maximum` cards that pays it, and `minimum` is then the fewest cards
+    /// that can ([`fewest_paying`]). Where every card pays one this is the
+    /// selection of cards it always was.
+    pub tribute: Option<i64>,
+}
+
+/// What a candidate of a tribute pays: its value, one where the engine says none.
+fn pays(member: &Member) -> i64 {
+    member.value.max(1)
+}
+
+/// The fewest of `members` that pay `need` tributes within `maximum` cards, or
+/// `None` where none do.
+pub fn fewest_paying(members: &[Member], need: i64, maximum: usize) -> Option<usize> {
+    let mut values: Vec<i64> = members.iter().map(pays).collect();
+    values.sort_unstable_by(|a, b| b.cmp(a));
+    let mut paid = 0;
+    for (count, value) in std::iter::once(0).chain(values).enumerate() {
+        paid += value;
+        if count > maximum {
+            return None;
+        }
+        if paid >= need {
+            return Some(count);
+        }
+    }
+    None
 }
 
 impl Sequential {
@@ -296,9 +327,17 @@ impl Sequential {
         int(-1)
     }
 
+    /// The tributes the cards of `set` pay together.
+    fn paid(&self, set: &[usize]) -> i64 {
+        set.iter().map(|k| pays(&self.candidates[*k])).sum()
+    }
+
     fn valid(&self, set: &[usize]) -> bool {
         if set.len() > self.maximum {
             return false;
+        }
+        if let Some(need) = self.tribute {
+            return set.len() >= self.minimum && self.paid(set) >= need;
         }
         match self.sum {
             None => set.len() >= self.minimum,
@@ -320,6 +359,15 @@ impl Sequential {
         }
         if self.dead(set) {
             return false;
+        }
+        if let Some(need) = self.tribute {
+            // The most the cards left can still pay, within the maximum: a set
+            // that pays the need has the fewest cards that can at least.
+            let mut left: Vec<i64> =
+                (0..self.candidates.len()).filter(|k| !set.contains(k)).map(|k| pays(&self.candidates[k])).collect();
+            left.sort_unstable_by(|a, b| b.cmp(a));
+            let most: i64 = left.iter().take(self.maximum - set.len()).sum();
+            return self.paid(set) + most >= need;
         }
         if self.sum.is_none() {
             // Plain selections only need enough cards.
@@ -452,20 +500,31 @@ pub fn prompt(message: &Message, obs: &Observation, selection_hint: u64, db: &dy
             }
         }
         SelectCard(cards) | SelectTribute(cards) => {
-            let members = cards.cards.iter().map(|c| member(obs, c.loc, c.code, c.value as i64, false)).collect();
+            let members: Vec<Member> =
+                cards.cards.iter().map(|c| member(obs, c.loc, c.code, c.value as i64, false)).collect();
             let mut hint = hint(selection_hint);
             if hint == ygo_policies::model::Hint::None && matches!(message, SelectTribute(_)) {
                 hint = ygo_policies::model::Hint::Tribute;
             }
+            // A tribute is paid by the cards' tribute values, not their count.
+            let (minimum, tribute) = match message {
+                SelectTribute(_) => {
+                    let need = cards.min as i64;
+                    let fewest = fewest_paying(&members, need, cards.max as usize);
+                    (fewest.unwrap_or(cards.min as usize), Some(need))
+                }
+                _ => (cards.min as usize, None),
+            };
             return Ok(Some(Sequential::prompt(Sequential {
                 kind: DecisionKind::SelectCards,
                 hint,
                 candidates: members,
                 required: Vec::new(),
-                minimum: cards.min as usize,
+                minimum,
                 maximum: cards.max as usize,
                 cancelable: cards.cancelable,
                 sum: None,
+                tribute,
             })));
         }
         SelectUnselect(cards) => {
@@ -501,6 +560,7 @@ pub fn prompt(message: &Message, obs: &Observation, selection_hint: u64, db: &dy
                 maximum,
                 cancelable: false,
                 sum: Some((*exact, *target as i64)),
+                tribute: None,
             })));
         }
         SelectPlace { player, count, blocked, .. } => {
@@ -751,6 +811,24 @@ mod tests {
             maximum,
             cancelable: false,
             sum: None,
+            tribute: None,
+        }
+    }
+
+    /// A tribute as `prompt` asks it: candidates paying `values`, `need`
+    /// tributes in all within `maximum` cards.
+    fn tribute(values: &[i64], need: i64, maximum: usize) -> Sequential {
+        let candidates: Vec<Member> = values.iter().enumerate().map(|(k, v)| candidate(k as u32, *v)).collect();
+        Sequential {
+            kind: DecisionKind::SelectCards,
+            hint: Hint::Tribute,
+            minimum: fewest_paying(&candidates, need, maximum).unwrap_or(need as usize),
+            candidates,
+            required: Vec::new(),
+            maximum,
+            cancelable: false,
+            sum: None,
+            tribute: Some(need),
         }
     }
 
@@ -764,6 +842,7 @@ mod tests {
             maximum: values.len(),
             cancelable: false,
             sum: Some((exact, target)),
+            tribute: None,
         }
     }
 
@@ -797,6 +876,61 @@ mod tests {
         assert!(selection.picks(&[3]).is_empty());
         assert_eq!(kinds(&selection.step(&[3]).1), (vec![], true));
         assert_eq!(selection.response(&[2, 0]), byte_indices(&[0, 2]));
+    }
+
+    #[test]
+    fn a_lone_double_tributer_pays_both_tributes() {
+        // A card that counts as two tributes, alone, for a monster of two: what
+        // counting cards left with no answer the engine takes.
+        let selection = tribute(&[2], 2, 2);
+        assert_eq!(selection.minimum, 1);
+        assert_eq!(kinds(&selection.step(&[]).1), (vec![0], false));
+        assert_eq!(kinds(&selection.step(&[0]).1), (vec![], true));
+        assert_eq!(selection.response(&[0]), indices(&[0]));
+    }
+
+    #[test]
+    fn a_double_tributer_pays_alone_or_beside_a_card_as_the_engine_takes() {
+        // 1, 2, 1 for two tributes in two cards at most: the double tributer
+        // alone pays them, one card more is no more than two cards and the
+        // engine takes it too, and two cards of one pay as ever.
+        let selection = tribute(&[1, 2, 1], 2, 2);
+        assert_eq!(selection.minimum, 1);
+        assert_eq!(kinds(&selection.step(&[]).1), (vec![0, 1, 2], false));
+        assert_eq!(kinds(&selection.step(&[1]).1), (vec![0, 2], true));
+        assert_eq!(kinds(&selection.step(&[0]).1), (vec![1, 2], false));
+        assert_eq!(kinds(&selection.step(&[0, 2]).1), (vec![], true));
+        assert_eq!(kinds(&selection.step(&[1, 0]).1), (vec![], true));
+        // Three tributes from 1, 2, 1 within two cards: the double tributer and
+        // one more, and nothing else.
+        let three = tribute(&[1, 2, 1], 3, 2);
+        assert_eq!(three.minimum, 2);
+        assert_eq!(kinds(&three.step(&[0]).1), (vec![1], false));
+        assert_eq!(kinds(&three.step(&[1]).1), (vec![0, 2], false));
+    }
+
+    #[test]
+    fn a_tribute_of_cards_paying_one_each_asks_what_counting_cards_did() {
+        // Every step of a tribute whose cards pay one each is the decision the
+        // count of cards made, so the questions of every other duel stay as
+        // they were.
+        for (count, need, maximum) in [(3usize, 2i64, 2usize), (4, 1, 1), (5, 2, 3), (3, 0, 2), (2, 2, 2)] {
+            let paying = tribute(&vec![1; count], need, maximum);
+            let mut counting = cards(count as u32, need as usize, maximum);
+            counting.candidates = paying.candidates.clone();
+            counting.hint = paying.hint;
+            assert_eq!(paying.minimum, counting.minimum);
+            let mut prefixes = vec![Vec::new()];
+            while let Some(prefix) = prefixes.pop() {
+                let (decision, steps) = counting.step(&prefix);
+                assert_eq!(paying.step(&prefix), (decision, steps.clone()), "{count} {need} {maximum} {prefix:?}");
+                for step in steps {
+                    if let Step::Pick(k) = step {
+                        prefixes.push(prefix.iter().copied().chain([k]).collect());
+                    }
+                }
+            }
+        }
     }
 
     #[test]
