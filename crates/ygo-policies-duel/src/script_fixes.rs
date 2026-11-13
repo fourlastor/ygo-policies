@@ -111,6 +111,17 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // Graveyard), which holds no such group: then it cannot be activated, as none of
     // its Cloudians are the copier's to Special Summon.
     ("c23639291.lua", include_str!("../scripts/c23639291.lua")),
+    // Diamond-Dust Cyclone targets a monster with 4 or more Fog Counters, and those a
+    // Cloudian places on itself go when its effects are negated. Double Tool C&D
+    // negates the monster its holder attacks, which the engine takes up after the
+    // Cyclone is offered on the Counters still there and before its target is
+    // selected: what it resolves on is then none, read as a card.
+    ("c19980975.lua", include_str!("../scripts/c19980975.lua")),
+    // Gravi-Crush Dragon: the Continuous Spell its cost sends can take with it the only
+    // monster it could target (Future Fusion destroys the monster it Special Summoned
+    // as it leaves, held by the opponent through Snatch Steal), and what it resolves on
+    // is then none, read as a card.
+    ("c9391354.lua", include_str!("../scripts/c9391354.lua")),
 ];
 
 #[cfg(test)]
@@ -390,6 +401,26 @@ mod tests {
                     53,
                     &["\tlocal g=e:GetLabelObject():Filter(s.cfilter,nil,e,tp)"],
                     &["\tlocal lg=e:GetLabelObject()", "\tif type(lg)~=\"Group\" then return false end", "\tlocal g=lg:Filter(s.cfilter,nil,e,tp)"],
+                ),
+            ],
+        ),
+        (
+            "c19980975.lua",
+            &[
+                (
+                    29,
+                    &["\tif tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c9391354.lua",
+            &[
+                (
+                    35,
+                    &["\tif tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) then"],
                 ),
             ],
         ),
