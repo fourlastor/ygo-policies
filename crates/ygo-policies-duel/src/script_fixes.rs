@@ -122,6 +122,11 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // as it leaves, held by the opponent through Snatch Steal), and what it resolves on
     // is then none, read as a card.
     ("c9391354.lua", include_str!("../scripts/c9391354.lua")),
+    // Spell Gear keeps the effects that stop its player's Summons for two of their
+    // turns, and resets them itself when its own count of those turns' ends reaches
+    // two. The engine deletes them at the second turn's End Phase, before the turn
+    // ends, so the count then reset deleted effects. One deleted is passed by.
+    ("c313513.lua", include_str!("../scripts/c313513.lua")),
 ];
 
 #[cfg(test)]
@@ -421,6 +426,16 @@ mod tests {
                     35,
                     &["\tif tc:IsRelateToEffect(e) then"],
                     &["\tif tc and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c313513.lua",
+            &[
+                (
+                    82,
+                    &["\t\tif e1 then e1:Reset() end", "\t\tif e2 then e2:Reset() end"],
+                    &["\t\tif e1 and not e1:IsDeleted() then e1:Reset() end", "\t\tif e2 and not e2:IsDeleted() then e2:Reset() end"],
                 ),
             ],
         ),
