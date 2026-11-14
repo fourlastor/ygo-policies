@@ -127,6 +127,21 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // two. The engine deletes them at the second turn's End Phase, before the turn
     // ends, so the count then reset deleted effects. One deleted is passed by.
     ("c313513.lua", include_str!("../scripts/c313513.lua")),
+    // Evil HERO Infernal Gainer banishes itself as its cost, and Widespread Dud,
+    // destroyed as one of its monsters leaves, destroyed the other as it went: the
+    // only monster Infernal Gainer could target, so what it resolves on was none,
+    // read as a card.
+    ("c95943058.lua", include_str!("../scripts/c95943058.lua")),
+    // Fog Control Tributes a Cloudian as its cost, and Widespread Dud took the only
+    // monster it could target with it, as with Infernal Gainer: what it resolves on
+    // was none, read as a card.
+    ("c63741331.lua", include_str!("../scripts/c63741331.lua")),
+    // The union procedure gives a monster equipped by its effect the equip limit
+    // of its union limit, and a monster that only copied a Union monster's effects
+    // (Majestic Star Dragon, Machina Peacekeeper's) loses them as it is equipped,
+    // and has none: it is then given no union state, and is an equip with no
+    // limit, as the engine takes one.
+    ("proc_union.lua", include_str!("../scripts/proc_union.lua")),
 ];
 
 #[cfg(test)]
@@ -439,15 +454,38 @@ mod tests {
                 ),
             ],
         ),
+        (
+            "c95943058.lua",
+            &[(33, &["\tif tc:IsRelateToEffect(e) then"], &["\tif tc and tc:IsRelateToEffect(e) then"])],
+        ),
+        (
+            "c63741331.lua",
+            &[(
+                37,
+                &["\tif tc:IsFaceup() and tc:IsRelateToEffect(e) then"],
+                &["\tif tc and tc:IsFaceup() and tc:IsRelateToEffect(e) then"],
+            )],
+        ),
+        (
+            "proc_union.lua",
+            &[(
+                138,
+                &["\tlocal eset={c:GetCardEffect(EFFECT_UNION_LIMIT)}"],
+                &["\tlocal eset={c:GetCardEffect(EFFECT_UNION_LIMIT)}", "\tif #eset==0 then return end"],
+            )],
+        ),
     ];
 
     #[test]
     fn a_fix_is_its_card_scripts_script_with_the_lines_it_mends() {
-        let official = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/CardScripts/official");
+        // A card's script is in `official/`, a helper's at CardScripts' root.
+        let scripts = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../vendor/CardScripts");
+        let official = scripts.join("official");
         assert_eq!(super::SCRIPT_FIXES.len(), MENDED.len(), "every fix says what it mends");
         for ((name, fixed), (mended_name, mended)) in super::SCRIPT_FIXES.iter().zip(MENDED) {
             assert_eq!(name, mended_name);
-            let upstream = std::fs::read_to_string(official.join(name)).unwrap();
+            let card = official.join(name);
+            let upstream = std::fs::read_to_string(if card.exists() { card } else { scripts.join(name) }).unwrap();
             let upstream: Vec<&str> = upstream.lines().collect();
             // CardScripts' script, each run of lines it mends played instead.
             let mut played = Vec::new();
