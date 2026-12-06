@@ -240,6 +240,20 @@ pub(crate) unsafe extern "C" fn log(payload: Handle, text: *const c_char, kind: 
 
 pub(crate) unsafe extern "C" fn done(_: Handle, _: *mut CardData) {}
 
+/// The `.lua` files of `folder`, not of its subfolders, into `scripts`
+/// where it has none of that name.
+fn read_scripts(folder: &Path, scripts: &mut HashMap<String, Vec<u8>>) -> Result<()> {
+    for file in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let file = file.map_err(|e| e.to_string())?;
+        if file.path().extension().and_then(|e| e.to_str()) == Some("lua") {
+            scripts
+                .entry(file.file_name().to_string_lossy().into_owned())
+                .or_insert(std::fs::read(file.path()).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) unsafe fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T> {
     library
         .get::<T>(name)
@@ -293,19 +307,31 @@ impl Core {
         // pre-errata scripts.
         for folder in ["", "official", "pre-errata"] {
             let dir = script_dir.join(folder);
-            if !dir.is_dir() {
-                continue;
-            }
-            for file in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-                let file = file.map_err(|e| e.to_string())?;
-                if file.path().extension().and_then(|e| e.to_str()) == Some("lua") {
-                    script_data
-                        .entry(file.file_name().to_string_lossy().into_owned())
-                        .or_insert(std::fs::read(file.path()).map_err(|e| e.to_string())?);
-                }
+            if dir.is_dir() {
+                read_scripts(&dir, &mut script_data)?;
             }
         }
         Self::with_engine(path, data, script_data)
+    }
+
+    /// The cards of another database beside this core's own, those it does
+    /// not have: a card it has is never replaced, so that a duel of its own
+    /// cards plays as it did.  Duels read card data when they start.
+    pub fn add_cards(&mut self, cards: &Path) -> Result<()> {
+        for (code, card) in Self::read_cards(cards)? {
+            self.resources.cards.entry(code).or_insert(card);
+        }
+        Ok(())
+    }
+
+    /// The scripts of another folder beside this core's own: its `.lua`
+    /// files, not its subfolders', of names this core has no script of.  A
+    /// script it has is never replaced.
+    pub fn add_scripts(&mut self, folder: &Path) -> Result<()> {
+        if !folder.is_dir() {
+            return Err(format!("{}: no folder of scripts", folder.display()));
+        }
+        read_scripts(folder, &mut self.resources.scripts)
     }
 
     /// The engine built at `path` and the card database `cards`, without

@@ -311,6 +311,13 @@ impl Core {
     /// where that stream stopped) and goes in from its first card to its
     /// last, then the Extra Deck in its own order.
     pub fn deal(&self, options: &DuelOptions, decks: &[Deck; 2]) -> Result<Duel<'_>> {
+        self.deal_ruled(options, decks, &Default::default())
+    }
+
+    /// [`Core::deal`] with each seat's rules ([`Duel::rule`]), run once
+    /// every card is in and before the duel starts: seat 0's in order, then
+    /// seat 1's.  With none it is the same duel.
+    pub fn deal_ruled(&self, options: &DuelOptions, decks: &[Deck; 2], rules: &[Vec<String>; 2]) -> Result<Duel<'_>> {
         if let Some(code) = self.missing(decks.iter().flat_map(|d| d.main.iter().chain(&d.extra))) {
             return Err(format!("Deck card {code} is absent from the database"));
         }
@@ -327,6 +334,7 @@ impl Core {
                 }
             }
         }
+        duel.rules(rules)?;
         duel.start();
         Ok(duel)
     }
@@ -453,6 +461,32 @@ impl<'a> Duel<'a> {
                 },
             );
         }
+    }
+
+    /// Run a rule of seat `player`, as a game runs a setup of its own:
+    /// `source` is the body of a function given the seat as its argument
+    /// (`local tp = ...`), here its `index`th.  What it registers, a global
+    /// effect say, is the duel's from then on.  Only before [`Duel::start`];
+    /// a script error is an `Err`.
+    pub fn rule(&mut self, player: u8, index: usize, source: &str) -> Result<()> {
+        let chunk = format!("(function(...)\n{source}\nend)({player})\n");
+        let name = CString::new(format!("rule-{player}-{index}.lua")).unwrap();
+        let loaded = unsafe { (self.core.resources.load)(self.handle, chunk.as_ptr(), chunk.len() as u32, name.as_ptr()) };
+        let errors = self.errors.borrow();
+        if loaded != 1 || !errors.is_empty() {
+            return Err(format!("Seat {player}'s rule {index}: {}", errors.join("\n")));
+        }
+        Ok(())
+    }
+
+    /// Each seat's rules in order, seat 0's first.
+    pub(crate) fn rules(&mut self, rules: &[Vec<String>; 2]) -> Result<()> {
+        for (player, rules) in rules.iter().enumerate() {
+            for (index, source) in rules.iter().enumerate() {
+                self.rule(player as u8, index, source)?;
+            }
+        }
+        Ok(())
     }
 
     /// Start the duel: the opening hands are drawn at the first step.

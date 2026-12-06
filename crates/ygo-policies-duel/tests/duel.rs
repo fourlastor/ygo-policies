@@ -87,6 +87,68 @@ fn a_stepped_duel_ends_and_its_record_plays_it_again() {
     assert_eq!(won, Some(outcome.winner));
 }
 
+/// A rule of seat 1: a Sheep Token in its Monster Zone at its first
+/// Standby Phase, written as a game writes such a rule.
+const SHEEP_RULE: &str = "local tp = ...
+local e = Effect.GlobalEffect()
+e:SetType(EFFECT_TYPE_FIELD + EFFECT_TYPE_CONTINUOUS)
+e:SetCode(EVENT_PHASE + PHASE_STANDBY)
+e:SetCountLimit(1)
+e:SetCondition(function() return Duel.IsTurnPlayer(tp) end)
+e:SetOperation(function(e)
+	local token = Duel.CreateToken(tp, 73915052)
+	Duel.SpecialSummon(token, 0, tp, tp, false, false, POS_FACEUP_DEFENSE)
+	e:Reset()
+end)
+Duel.RegisterEffect(e, tp)";
+
+#[test]
+fn a_seats_rule_plays_in_its_duel_and_in_its_record_played_again() {
+    const SHEEP_TOKEN: u32 = 73915052;
+    let core = core();
+    let decks = decks();
+    let options = DuelOptions::seeded(7);
+    let rules = [Vec::new(), vec![SHEEP_RULE.to_owned()]];
+    let mut duel = core.deal_ruled(&options, &decks, &rules).unwrap();
+    let mut seats = seats(&duel, 7);
+    let mut record = Recorded { rules: rules.clone(), ..Recorded::dealt(&options, &decks) };
+    let mut sheep = None;
+    loop {
+        match advance(&mut duel, &mut seats) {
+            Ok((player, answer)) => {
+                if sheep.is_none() && duel.monsters().iter().any(|m| m.code == SHEEP_TOKEN) {
+                    sheep = Some(duel.monsters().into_iter().find(|m| m.code == SHEEP_TOKEN).unwrap());
+                }
+                duel.respond(&answer);
+                record.responses.push((player, answer));
+                assert!(record.responses.len() < 4096, "the duel does not end");
+            }
+            Err(outcome) => {
+                assert!(outcome.is_some());
+                break;
+            }
+        }
+    }
+    // Neither Deck has the token: the rule gave it, to seat 1.
+    let sheep = sheep.expect("the rule summons its token");
+    assert_eq!(sheep.controller, 1);
+
+    // Its record, through its JSON form, plays the same duel again: the rule
+    // runs again before the duel starts.
+    let read = Recorded::from_json(&record.to_json()).unwrap();
+    assert_eq!(read, record);
+    assert_eq!(core.replay(&read, None, &mut |_| {}).unwrap(), 0);
+    // A record of a duel with no rule has no `rules` to read.
+    let plain = Recorded::dealt(&options, &decks);
+    assert!(plain.to_json().get("rules").is_none());
+    assert_eq!(Recorded::from_json(&plain.to_json()).unwrap(), plain);
+
+    // A rule that fails deals no duel.
+    let failing = [vec!["error('no such rule')".to_owned()], Vec::new()];
+    let error = core.deal_ruled(&options, &decks, &failing).err().unwrap();
+    assert!(error.contains("Seat 0's rule 0") && error.contains("no such rule"), "{error}");
+}
+
 #[test]
 fn a_duel_made_without_an_arena_plays_as_one_made_with_and_takes_no_snapshot() {
     let (with, without) = (core(), core().without_arenas());

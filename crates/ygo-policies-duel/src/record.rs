@@ -28,6 +28,9 @@ pub struct Recorded {
     /// Each player's Deck in the order it was loaded, already shuffled: the
     /// engine is given the last card first.
     pub decks: [Deck; 2],
+    /// Each player's rules, run before the duel started ([`Duel::rule`]):
+    /// most duels have none.
+    pub rules: [Vec<String>; 2],
     /// Who answered each of the engine's questions, and with which bytes.
     pub responses: Vec<(u8, Vec<u8>)>,
 }
@@ -89,12 +92,14 @@ impl Recorded {
                 }
             }
         }
+        duel.rules(&self.rules)?;
         duel.start();
         Ok(duel)
     }
 
     /// The record of a duel [`Core::deal`] started from `decks` with
-    /// `options`, before any answer: `responses` is empty.
+    /// `options`, before any answer: `responses` is empty, and so are
+    /// `rules`, which a duel of [`Core::deal_ruled`] sets.
     pub fn dealt(options: &DuelOptions, decks: &[Deck; 2]) -> Self {
         let mut rng = options.shuffle;
         let dealt = |deck: &Deck, rng: &mut Option<u64>| {
@@ -115,15 +120,17 @@ impl Recorded {
             hand: options.hand,
             per_turn: options.per_turn,
             decks: [first, second],
+            rules: Default::default(),
             responses: Vec::new(),
         }
     }
 
     /// Read a record from its JSON form: `seed` (four numbers), `flags`,
     /// `start_lp` (one number, or one for each player), `start_hand`,
-    /// `draw_count`, `decks` (`main` and `extra` of each player) and
-    /// `responses` (each `[player, "bytes in hex"]`).  Numbers may be
-    /// written as strings.
+    /// `draw_count`, `decks` (`main` and `extra` of each player),
+    /// `responses` (each `[player, "bytes in hex"]`) and, where there are
+    /// any, `rules` (each player's, in order).  Numbers may be written as
+    /// strings.
     pub fn from_json(replay: &Value) -> Result<Self> {
         let number = |value: &Value| value.as_u64().or_else(|| value.as_str()?.parse().ok());
         let field = |key: &str| number(&replay[key]).ok_or_else(|| format!("no {key} in the replay"));
@@ -138,6 +145,15 @@ impl Recorded {
             let bytes = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)).collect::<std::result::Result<Vec<u8>, _>>();
             responses.push((player, bytes.map_err(|e| e.to_string())?));
         }
+        let mut rules: [Vec<String>; 2] = Default::default();
+        if let Some(both) = replay.get("rules") {
+            let both = both.as_array().filter(|both| both.len() == 2).ok_or("the replay's rules are not two lists")?;
+            for (player, own) in both.iter().enumerate() {
+                for rule in own.as_array().ok_or("a player's rules are not a list")? {
+                    rules[player].push(rule.as_str().ok_or("a rule is not a script")?.to_owned());
+                }
+            }
+        }
         let life_points = match replay["start_lp"].as_array().map(|both| both.iter().filter_map(number).collect::<Vec<u64>>()) {
             Some(both) if both.len() == 2 => [both[0] as u32, both[1] as u32],
             _ => [field("start_lp")? as u32; 2],
@@ -149,16 +165,18 @@ impl Recorded {
             hand: field("start_hand")? as u32,
             per_turn: field("draw_count")? as u32,
             decks: [deck(0), deck(1)],
+            rules,
             responses,
         })
     }
 
     /// The JSON form [`Recorded::from_json`] reads.  `start_lp` is one
-    /// number when both players start with the same Life Points.
+    /// number when both players start with the same Life Points, and
+    /// `rules` is left out where there are none.
     pub fn to_json(&self) -> Value {
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let start_lp = if self.life_points[0] == self.life_points[1] { json!(self.life_points[0]) } else { json!(self.life_points) };
-        json!({
+        let mut record = json!({
             "seed": self.seed,
             "flags": self.flags,
             "start_lp": start_lp,
@@ -166,7 +184,11 @@ impl Recorded {
             "draw_count": self.per_turn,
             "decks": self.decks.iter().map(|deck| json!({"main": deck.main, "extra": deck.extra})).collect::<Vec<_>>(),
             "responses": self.responses.iter().map(|(player, bytes)| json!([player, hex(bytes)])).collect::<Vec<_>>(),
-        })
+        });
+        if self.rules.iter().any(|rules| !rules.is_empty()) {
+            record["rules"] = json!(self.rules);
+        }
+        record
     }
 }
 
