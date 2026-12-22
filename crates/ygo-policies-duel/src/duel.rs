@@ -206,6 +206,8 @@ pub struct Duel<'a> {
     piles: [[u16; 2]; 2],
     /// Host-side counters are deliberately outside the native snapshot.
     snapshot_metrics: Option<SnapshotMetrics>,
+    /// What the field's refresh asks of each card ([`Duel::refresh_with`]).
+    refresh: u32,
 }
 
 impl Drop for Duel<'_> {
@@ -295,7 +297,7 @@ impl Core {
                 return Err(format!("OCG_CreateDuel: {status}"));
             }
             let duel = Duel { core: self, handle, owned: true, errors, life_points: options.life_points,
-                piles: [[0; 2]; 2], snapshot_metrics: None };
+                piles: [[0; 2]; 2], snapshot_metrics: None, refresh: query::RECOMMENDED };
             for name in ["constant.lua", "utility.lua"] {
                 let name = CString::new(name).unwrap();
                 if core::scripts(payload, handle, name.as_ptr()) == 0 {
@@ -352,7 +354,7 @@ impl<'a> Duel<'a> {
     /// duel, and the host leaves it alone while this one steps it.
     pub unsafe fn borrow(core: &'a Core, handle: *mut c_void) -> Self {
         Duel { core, handle, owned: false, errors: Box::default(), life_points: [0; 2], piles: [[0; 2]; 2],
-            snapshot_metrics: None }
+            snapshot_metrics: None, refresh: query::RECOMMENDED }
     }
 
     /// The engine's `OCG_Duel`.
@@ -571,9 +573,17 @@ impl<'a> Duel<'a> {
         updates
     }
 
+    /// Ask `flags` of each card in the field's refresh from here on, in place
+    /// of `wire::query::RECOMMENDED`: `wire::query::CURRENT` for a seat that
+    /// is shown what a card is now.  The duel and its questions are the same
+    /// whatever is asked.
+    pub fn refresh_with(&mut self, flags: u32) {
+        self.refresh = flags;
+    }
+
     /// Copy the engine-owned query buffer straight into its final message.
     fn location_message(&self, controller: u8, location: u32) -> Vec<u8> {
-        let q = Query { flags: query::RECOMMENDED, controller, location, sequence: 0, overlay: 0 };
+        let q = Query { flags: self.refresh, controller, location, sequence: 0, overlay: 0 };
         let mut length = 0;
         let bytes = unsafe { (self.core.query)(self.handle, &mut length, &q) };
         let mut message = Vec::with_capacity(3 + length as usize);

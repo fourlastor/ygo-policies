@@ -21,6 +21,10 @@ impl<'a> RawRecord<'a> {
         self.get(flag).filter(|v| v.len() >= 4).map(|v| u32::from_le_bytes(v[..4].try_into().unwrap()))
     }
 
+    fn u64(&self, flag: u32) -> Option<u64> {
+        self.get(flag).filter(|v| v.len() >= 8).map(|v| u64::from_le_bytes(v[..8].try_into().unwrap()))
+    }
+
     fn u8(&self, flag: u32) -> Option<u8> {
         self.get(flag).and_then(|v| v.first().copied())
     }
@@ -49,6 +53,9 @@ impl<'a> RawRecord<'a> {
             counters,
             disabled: self.u32(query::STATUS).map(|bits| bits & status::DISABLED != 0),
             is_public: self.get(query::IS_PUBLIC).map(|_| self.is_public()),
+            kind: self.u32(query::TYPE),
+            attribute: self.u32(query::ATTRIBUTE),
+            race: self.u64(query::RACE),
         }
     }
 
@@ -80,6 +87,11 @@ pub struct Query {
     /// Its effects are negated (`STATUS_DISABLED`).
     pub disabled: Option<bool>,
     pub is_public: Option<bool>,
+    /// Its type, attribute and race as they are now, where the front end
+    /// asks for them (`wire::query::CURRENT`).
+    pub kind: Option<u32>,
+    pub attribute: Option<u32>,
+    pub race: Option<u64>,
 }
 
 /// Read only the projection's fields, without allocating an intermediate
@@ -103,7 +115,8 @@ pub(crate) fn read_query(r: &mut Reader<'_>) -> Result<Option<Query>> {
         // Unknown flags, including combinations of recognized flag bits, do
         // not consume the first occurrence of any recognized scalar field.
         if !matches!(flag, query::CODE | query::POSITION | query::LEVEL | query::RANK
-            | query::ATTACK | query::DEFENSE | query::COUNTERS | query::STATUS | query::IS_PUBLIC)
+            | query::ATTACK | query::DEFENSE | query::COUNTERS | query::STATUS | query::IS_PUBLIC
+            | query::TYPE | query::ATTRIBUTE | query::RACE)
             || seen & flag != 0
         { continue; }
         seen |= flag;
@@ -116,6 +129,9 @@ pub(crate) fn read_query(r: &mut Reader<'_>) -> Result<Option<Query>> {
             query::ATTACK => record.attack = scalar().map(|value| value as i32),
             query::DEFENSE => record.defense = scalar().map(|value| value as i32),
             query::STATUS => record.disabled = scalar().map(|bits| bits & status::DISABLED != 0),
+            query::TYPE => record.kind = scalar(),
+            query::ATTRIBUTE => record.attribute = scalar(),
+            query::RACE => record.race = value.get(..8).map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap())),
             query::IS_PUBLIC => record.is_public = Some(value.first().is_some_and(|value| *value != 0)),
             query::COUNTERS => {
                 let mut counters = Reader::new(value);
@@ -248,6 +264,25 @@ mod tests {
     }
 
     #[test]
+    fn a_cards_type_attribute_and_race_are_read_where_they_are_asked_for() {
+        let mut record = Vec::new();
+        field(&mut record, query::CODE, &123u32.to_le_bytes());
+        field(&mut record, query::TYPE, &0x21u32.to_le_bytes());
+        field(&mut record, query::ATTRIBUTE, &0x20u32.to_le_bytes());
+        field(&mut record, query::RACE, &(1u64 << 40).to_le_bytes());
+        field(&mut record, query::END, &[]);
+        assert_record_parity(&record);
+        let read = read_query(&mut Reader::new(&record)).unwrap().unwrap();
+        assert_eq!((read.kind, read.attribute, read.race), (Some(0x21), Some(0x20), Some(1 << 40)));
+        // A race cut short is none, as every field cut short is.
+        let mut short = Vec::new();
+        field(&mut short, query::RACE, &7u32.to_le_bytes());
+        field(&mut short, query::END, &[]);
+        assert_record_parity(&short);
+        assert_eq!(read_query(&mut Reader::new(&short)).unwrap(), Some(Query::default()));
+    }
+
+    #[test]
     fn typed_queries_preserve_empty_records_and_large_counter_counts() {
         assert_eq!(read_query(&mut Reader::new(&[0, 0])).unwrap(), None);
         let mut end_only = Vec::new();
@@ -310,7 +345,7 @@ mod tests {
         };
         let flags = [query::CODE, query::POSITION, query::LEVEL, query::RANK,
             query::ATTACK, query::DEFENSE, query::COUNTERS, query::STATUS, query::IS_PUBLIC,
-            query::ALIAS, query::CODE | query::POSITION, 0, 0x4000_0000];
+            query::TYPE, query::ATTRIBUTE, query::RACE, query::ALIAS, query::CODE | query::POSITION, 0, 0x4000_0000];
         for case in 0..512 {
             let mut record = Vec::new();
             for _ in 0..1 + next() % 6 {
