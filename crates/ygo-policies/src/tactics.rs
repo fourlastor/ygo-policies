@@ -35,6 +35,9 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
             continue;
         }
         let Some(code) = choice.code() else { continue };
+        if choice.kind == ChoiceKind::NormalSummon && enough(s, t, code) {
+            continue;
+        }
         let score = match s.summon_score(t, choice) {
             Some(None) => continue,
             Some(Some(score)) => score,
@@ -55,10 +58,13 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
                 // An attacker (1600 ATK and more, 1200 DEF and less) is not
                 // Set: face-down it holds nothing.
                 let attacker = data.attack >= 1600 && data.defense <= 1200;
-                let face_up_ok = data.attack >= threat || opp_empty || attacker;
                 let flip = data.is(types::FLIP);
+                let face_up_ok = data.attack >= threat || opp_empty || attacker;
                 if choice.kind == ChoiceKind::SetMonster {
                     if face_up_ok && !flip {
+                        continue;
+                    }
+                    if !flip && crate::trial::on("hold-back") && idle_body(&ctx, data.defense) {
                         continue;
                     }
                     data.defense as f64 - 500.0 + if flip { 900.0 } else { 0.0 }
@@ -75,6 +81,74 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
         }
     }
     best.map(|b| b.1)
+}
+
+/// A Set monster of ours that, turned up, makes a Synchro Monster with
+/// another: one face-up, one that turns up too, or this turn's Normal Summon.
+/// Alone, a small Tuner stays Set for the rest of the duel.
+pub fn flip_for_synchro<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
+    let ctx = t.ctx;
+    let turned = |c: &CardView| t.choices().any(|(_, choice)| choice.kind == ChoiceKind::ChangePosition && choice.at() == Some(c.at));
+    let best = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).map(|c| c.attack).max().unwrap_or(0);
+    let open = ctx.monsters(ctx.opp).is_empty();
+    t.find_where(|choice| {
+        if choice.kind != ChoiceKind::ChangePosition {
+            return false;
+        }
+        let Some(card) = t.view(choice).filter(|c| !c.position.face_up) else { return false };
+        let data = ctx.view_data(card);
+        if !s.allow_reposition(t, card) || data.level == 0 || (open && data.attack >= 500) {
+            return false;
+        }
+        let field = ctx
+            .monsters(ctx.me)
+            .into_iter()
+            .filter(|c| c.at != card.at && (c.position.face_up || turned(c)))
+            .map(|c| (ctx.view_data(c).is_tuner(), if c.level > 0 { c.level } else { ctx.view_data(c).level }));
+        let hand = t
+            .choices()
+            .filter(|(_, c)| c.kind == ChoiceKind::NormalSummon)
+            .filter_map(|(_, c)| c.code())
+            .map(|code| ctx.data(ctx.canonical(code)))
+            .filter(|d| d.tributes() == 0)
+            .map(|d| (d.is_tuner(), d.level));
+        let worth = field
+            .chain(hand)
+            .filter(|(tuner, _)| *tuner != data.is_tuner())
+            .filter_map(|(_, level)| synchro_worth(s, &ctx, level + data.level))
+            .max()
+            .unwrap_or(0);
+        worth >= 2200 && worth > best
+    })
+}
+
+/// A free body from the hand on the first turn, when nothing can attack yet,
+/// is only one more to lose: it comes with the attack.  And see [`enough`].
+pub fn body_waits<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
+    let first = s.holds_back() && t.ctx.obs.turn == 1 && !s.brings(&t.ctx, t.ctx.canonical(code));
+    first || enough(s, t, code)
+}
+
+/// Beside two attackers of ours that need as many turns without it, and with
+/// Set cards of theirs that may take all of them at once, a monster stays in
+/// the hand: it follows when they are gone.
+pub fn enough<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
+    let ctx = t.ctx;
+    if !s.holds_back() || s.brings(&ctx, ctx.canonical(code)) || !ctx.monsters(ctx.opp).is_empty() || ctx.set_backrow(ctx.opp).is_empty() {
+        return false;
+    }
+    let ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up && c.position.attack).map(|c| c.attack.max(0)).collect();
+    let now: i32 = ours.iter().sum();
+    let turns = |attack: i32| (ctx.opp_lp() + attack - 1) / attack.max(1);
+    ours.len() >= 2 && now >= 2000 && turns(now) == turns(now + ctx.data(code).attack)
+}
+
+/// A small body beside a monster of ours that stands holds nothing: it stays
+/// in the hand, for a Tribute, a cost or a Synchro.
+pub fn idle_body(ctx: &Ctx, defense: i32) -> bool {
+    let best = ctx.opp_best_attack();
+    let stands = ctx.monsters(ctx.me).iter().any(|c| c.position.face_up && c.attack.max(c.defense) >= best.max(1500));
+    stands && defense < 1500
 }
 
 /// Their one monster is smaller than the monster this turn's Normal Summon

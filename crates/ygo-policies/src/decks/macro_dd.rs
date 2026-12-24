@@ -50,7 +50,7 @@ impl MacroDd {
         // in the End Phase, it comes back once more.
         let stay = ctx.banished(ctx.me).iter().filter(|c| ctx.is(c, SURVIVOR) || ctx.is(c, SCOUT)).count();
         let monarch = !ctx.obs.summon_used && (ctx.in_hand(CAIUS) || ctx.in_hand(RAIZA));
-        if crate::trial::on("return-monarch") && ctx.monsters(ctx.me).is_empty() && ctx.my_lp() >= 1500 && !attacks.is_empty() && (monarch || stay >= 2) {
+        if ctx.monsters(ctx.me).is_empty() && ctx.my_lp() >= 1500 && !attacks.is_empty() && (monarch || stay >= 2) {
             return true;
         }
         (damage + ours >= ctx.opp_lp() && ctx.monsters(ctx.opp).is_empty())
@@ -114,7 +114,7 @@ impl Strategy for MacroDd {
             ChoiceKind::SpecialSummon,
             Some(CYBER_DRAGON),
             Some(Location::Hand),
-        ) {
+        ).filter(|_| !(crate::trial::on("macro-hole") && staples::hole_first(t, 2100))) {
             return t.pick(i);
         }
         if !ctx.monsters_banished() {
@@ -171,6 +171,10 @@ impl Strategy for MacroDd {
             }
             _ => return None,
         })
+    }
+
+    fn brings(&self, _ctx: &Ctx, code: u32) -> bool {
+        matches!(code, CAIUS | RAIZA)
     }
 
     fn special_summon(&self, t: &Turn, c: &Choice) -> Option<bool> {
@@ -240,7 +244,7 @@ impl Strategy for MacroDd {
     fn position(&self, t: &Turn, code: u32) -> Option<Position> {
         // Back in the End Phase, Survivor stands before weaker attackers in
         // Attack Position; in Defense Position everything beats it.
-        if crate::trial::on("survivor-attacks") && t.ctx.canonical(code) == SURVIVOR && t.ctx.phase() == Some(Phase::End) && t.ctx.opp_best_attack() <= 1800 {
+        if t.ctx.canonical(code) == SURVIVOR && t.ctx.phase() == Some(Phase::End) && t.ctx.opp_best_attack() <= 1800 {
             return Some(Position::FACE_UP_ATTACK);
         }
         if matches!(t.ctx.canonical(code), SURVIVOR | SCOUT) && t.ctx.phase() == Some(Phase::End) {

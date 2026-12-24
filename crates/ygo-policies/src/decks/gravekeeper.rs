@@ -14,6 +14,7 @@
 use crate::agent::{value, Outcome, Response, Strategy, Turn};
 use crate::ctx::Ctx;
 use crate::model::{CardView, Choice, ChoiceKind, Hint, Location, Member, Phase, Position};
+use crate::tactics::idle_body;
 
 pub const DECK: &str = "Gravekeeper's Tomb";
 
@@ -142,6 +143,11 @@ impl Strategy for Gravekeeper {
         // Use our Normal Summon before Royal Tribute discards the last
         // monster in our hand. Only their public hand size is consulted.
         let our_monsters = ctx.hand().iter().filter(|c| ctx.view_data(c).is_monster()).count();
+        if crate::trial::on("tribute-more") && our_monsters == 0 && ctx.hand_size(ctx.opp) >= 2 {
+            if let Some(i) = t.activate(ROYAL_TRIBUTE) {
+                return t.pick(i);
+            }
+        }
         if Self::valley_up(&ctx) && ctx.hand_size(ctx.opp) >= 3 && our_monsters <= 1 && (our_monsters == 0 || ctx.obs.summon_used) {
             if let Some(i) = t.activate(ROYAL_TRIBUTE) {
                 return t.pick(i);
@@ -188,6 +194,29 @@ impl Strategy for Gravekeeper {
         let code = ctx.canonical(choice.code()?);
         let bonus = Self::bonus(&ctx) as f64;
         let revive = ctx.graveyard(ctx.me).iter().any(|c| Self::is_gravekeeper(&ctx, c) && ctx.view_data(c).attack >= 1500);
+        // What beats nothing now and falls to what stands there waits
+        // face-down: an unknown card, that costs no Life Points when it goes.
+        if crate::trial::on("grave-hides") && !matches!(code, SPY | GUARD | VISIONARY | COMMANDANT) && ctx.data(code).in_set(SET_GRAVEKEEPER) {
+            let d = ctx.data(code);
+            let attack = d.attack + Self::bonus(&ctx);
+            let theirs = ctx.monsters(ctx.opp);
+            let attacks = ctx.main1() && t.has(ChoiceKind::EnterBattle);
+            let prey = theirs.iter().any(|c| {
+                let stat = if code == ASSAILANT && Self::valley_or_priestess(&ctx) && c.position.face_up { c.attack.min(c.defense) } else { ctx.battle_stat(c) };
+                attack > stat
+            });
+            let open = theirs.is_empty() && attacks;
+            let burns = code == CURSE && ctx.opp_lp() <= 500;
+            let helps = code == CHIEF && revive;
+            let stands = attack > ctx.opp_best_attack() && attack >= 1500;
+            if !(prey && attacks) && !open && !burns && !helps && !(stands && code != CURSE) {
+                return Some(match choice.kind {
+                    ChoiceKind::SetMonster if idle_body(&ctx, d.defense + Self::bonus(&ctx)) => None,
+                    ChoiceKind::SetMonster => Some(1400.0 + (d.defense + Self::bonus(&ctx)) as f64 / 10.0 - if code == DESCENDANT || code == CHIEF { 100.0 } else { 0.0 }),
+                    _ => None,
+                });
+            }
+        }
         Some(match (choice.kind, code) {
             // Visionary can use one Gravekeeper instead of two Tributes.
             (ChoiceKind::NormalSummon, VISIONARY) if ctx.monsters(ctx.me).iter().any(|c| Self::is_gravekeeper(&ctx, c)) => Some(2800.0),

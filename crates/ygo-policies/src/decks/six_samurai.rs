@@ -82,6 +82,11 @@ impl SixSamurai {
             .min()
     }
 
+    /// Gateway or United stands: every Samurai that comes is a counter.
+    fn counting(ctx: &Ctx) -> bool {
+        ctx.face_up_on_field(ctx.me, GATEWAY) || ctx.face_up_on_field(ctx.me, UNITED)
+    }
+
     fn small_samurai_in_hand(ctx: &Ctx) -> bool {
         ctx.hand().iter().any(|c| Self::is_samurai(ctx, c) && ctx.view_data(c).level <= 4 && !ctx.is(c, KAGEKI))
     }
@@ -138,6 +143,46 @@ impl Strategy for SixSamurai {
         if united >= 2 {
             if let Some(i) = t.activate_from(UNITED, Location::SpellTrapZone) {
                 return t.pick(i);
+            }
+        }
+        // Shi En before anything else that Summons or spends: from then on he
+        // negates what they answer with, and Spirit rides him.
+        let shi_en_up = ctx.face_up_on_field(ctx.me, SHI_EN);
+        if !shi_en_up {
+            if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(SHI_EN), Some(Location::Extra)) {
+                return t.pick(i);
+            }
+        }
+        // Call of the Haunted or Monster Reborn for the half of Shi En that
+        // is missing.
+        if crate::trial::on("haunted-half") && ctx.main1() && !shi_en_up && !ctx.valley() && ctx.free_monster_zones(ctx.me) > 0
+            && ctx.obs.pile(ctx.me, Location::Extra).any(|c| ctx.is(c, SHI_EN)) {
+            let up = |tuner: bool| {
+                ctx.monsters(ctx.me).into_iter().any(|c| c.position.face_up && Self::is_samurai(&ctx, c) && if tuner { ctx.is(c, KAGEMUSHA) } else { c.level == 3 && !ctx.is(c, KAGEMUSHA) })
+            };
+            // The Normal Summon may bring it without them.
+            let summon = t.has(ChoiceKind::NormalSummon);
+            let in_hand = |tuner: bool| {
+                summon && ctx.hand().into_iter().any(|c| Self::is_samurai(&ctx, c) && if tuner { ctx.is(c, KAGEMUSHA) } else { ctx.view_data(c).level == 3 && !ctx.is(c, KAGEMUSHA) })
+            };
+            let missing = match (up(true), up(false)) {
+                (true, false) if !in_hand(false) => Some(false),
+                (false, true) if !in_hand(true) => Some(true),
+                _ => None,
+            };
+            if let Some(tuner) = missing {
+                let half = ctx
+                    .graveyard(ctx.me)
+                    .into_iter()
+                    .filter(|c| Self::is_samurai(&ctx, c) && if tuner { ctx.is(c, KAGEMUSHA) } else { ctx.view_data(c).level == 3 && !ctx.is(c, KAGEMUSHA) })
+                    .max_by_key(|c| value(self, &ctx, None, Some(c)));
+                if let Some(half) = half {
+                    for code in [crate::staples::CALL_OF_THE_HAUNTED, crate::staples::MONSTER_REBORN] {
+                        if let Some(i) = t.activate(code) {
+                            return t.pick_targeting(i, vec![half.at]);
+                        }
+                    }
+                }
             }
         }
         // The engine offers Asceticism only with a matching Samurai in
@@ -217,14 +262,47 @@ impl Strategy for SixSamurai {
         None
     }
 
+    fn main_phase_late(&mut self, t: &mut Turn) -> Option<usize> {
+        // United with its one counter and no Samurai to give it another: a
+        // card now, before their removal takes it.
+        let ctx = t.ctx;
+        if crate::trial::on("united-one") && !(ctx.main1() && t.has(ChoiceKind::EnterBattle)) {
+            let counters = ctx.spell_traps(ctx.me).iter().find(|c| ctx.is(c, UNITED)).map_or(0, |c| c.counters);
+            let more = ctx.hand().into_iter().any(|c| Self::is_samurai(&ctx, c) || ctx.is(c, SMOKE_SIGNAL));
+            if counters == 1 && !more {
+                if let Some(i) = t.activate_from(UNITED, Location::SpellTrapZone) {
+                    return t.pick(i);
+                }
+            }
+        }
+        None
+    }
+
     fn summon_score(&self, t: &Turn, choice: &Choice) -> Option<Option<f64>> {
         let ctx = t.ctx;
         let code = ctx.canonical(choice.code()?);
         let samurai_up = Self::samurai_up(&ctx);
+        // Spirit of the Six Samurai is 500 ATK for another to carry, and a card
+        // for each monster it destroys: never a body of its own.
+        if crate::trial::on("spirit-rides") && code == SPIRIT_OF_THE_SIX {
+            let rider = ctx.main1() && t.has(ChoiceKind::EnterBattle) && samurai_up >= 1;
+            if choice.kind == ChoiceKind::SetMonster && !ctx.monsters(ctx.me).is_empty() {
+                return Some(None);
+            }
+            if choice.kind == ChoiceKind::NormalSummon && !rider && !(ctx.monsters(ctx.opp).is_empty() && t.has(ChoiceKind::EnterBattle)) {
+                return Some(None);
+            }
+        }
+        // On the first turn nothing attacks: without a counter to collect or
+        // Shi En to make, one Samurai is enough and Kageki waits with his
+        // friend for the turn of the attack.
+        if crate::trial::on("samurai-wait") && ctx.obs.turn == 1 && choice.kind == ChoiceKind::NormalSummon && code == KAGEKI && !Self::counting(&ctx) && !ctx.in_hand(KAGEMUSHA) {
+            return Some(None);
+        }
         let level3_up = ctx.monsters(ctx.me).iter().any(|c| c.position.face_up && Self::is_samurai(&ctx, c) && c.level == 3);
         // Kizan and Grandmaster come by themselves once another Samurai
         // stands: the Normal Summon goes to one that does not.
-        if crate::trial::on("kizan-free") && choice.kind == ChoiceKind::NormalSummon && samurai_up == 0 {
+        if choice.kind == ChoiceKind::NormalSummon && samurai_up == 0 {
             let free = [KIZAN, GRANDMASTER].into_iter().any(|c| ctx.in_hand(c) && c != code);
             let other = ctx.hand().iter().any(|c| Self::is_samurai(&ctx, c) && ctx.view_data(c).tributes() == 0 && !ctx.is(c, KIZAN) && !ctx.is(c, GRANDMASTER) && !ctx.is(c, SHIENS_SQUIRE) && !ctx.is(c, ENISHI_CHANCELLOR));
             let d = ctx.data(code);
@@ -235,9 +313,18 @@ impl Strategy for SixSamurai {
                 return Some(Some(1500.0));
             }
         }
+        // A Level 3 Samurai first, with Kagemusha in the hand: she comes
+        // beside it next turn, and they are Shi En.
+        if choice.kind == ChoiceKind::NormalSummon && !level3_up && ctx.in_hand(KAGEMUSHA)
+            && matches!(code, SHINAI | MIZUHO | HAND_OF_THE_SIX) && ctx.data(code).level == 3
+            && ctx.obs.pile(ctx.me, Location::Extra).any(|c| ctx.is(c, SHI_EN)) {
+            return Some(Some(2450.0 + ctx.data(code).attack as f64 / 100.0));
+        }
         Some(match (choice.kind, code) {
             // Kageki's summon brings another Samurai from the hand.
             (ChoiceKind::NormalSummon, KAGEKI) if Self::small_samurai_in_hand(&ctx) => Some(2600.0),
+            // Kageki opens the field for Grandmaster, and gains 1,500 ATK from him.
+            (ChoiceKind::NormalSummon, KAGEKI) if samurai_up == 0 && ctx.in_hand(GRANDMASTER) => Some(2350.0),
             // Kagemusha with a Level 3 Samurai is Shi En.
             (ChoiceKind::NormalSummon, KAGEMUSHA) if level3_up => Some(2400.0),
             (ChoiceKind::NormalSummon, ENISHI) if samurai_up >= 1 => Some(2200.0),
@@ -250,6 +337,16 @@ impl Strategy for SixSamurai {
             (ChoiceKind::NormalSummon, SHIENS_SQUIRE) => None,
             _ => return None,
         })
+    }
+
+    fn flips_for_synchro(&self) -> bool {
+        true
+    }
+
+    fn brings(&self, ctx: &Ctx, code: u32) -> bool {
+        // The Samurai stand by each other: every one makes the next free,
+        // stronger or a Synchro.
+        ctx.data(code).in_set(SET_SIX_SAMURAI) && !(crate::trial::on("samurai-wait") && ctx.obs.turn == 1 && !Self::counting(ctx))
     }
 
     fn special_summon(&self, t: &Turn, choice: &Choice) -> Option<bool> {

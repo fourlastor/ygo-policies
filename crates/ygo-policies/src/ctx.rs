@@ -432,6 +432,13 @@ impl<'a> Ctx<'a> {
         self.monsters(self.opp).iter().any(|c| c.position.face_up && self.facts(c).negates_any & kinds != 0)
     }
 
+    /// Necrovalley stands, ours or theirs: an effect that would take a card
+    /// out of a Graveyard is negated, and the card that had it is spent.
+    pub fn valley(&self) -> bool {
+        const NECROVALLEY: u32 = 47355498;
+        [self.me, self.opp].into_iter().any(|player| self.face_up_on_field(player, NECROVALLEY))
+    }
+
     /// Shi En stands face-up on their side: the first Spell or Trap we
     /// activate each turn is negated.
     pub fn first_is_lost(&self, activated: &[u32]) -> bool {

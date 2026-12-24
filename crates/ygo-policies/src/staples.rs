@@ -4,7 +4,7 @@
 use crate::agent::{self, Hostile, Response, Strategy, Turn};
 use crate::cards::attributes;
 use crate::ctx::Ctx;
-use crate::model::{CardRef, CardView, ChainLink, ChoiceKind, Location, Phase};
+use crate::model::{CardRef, CardView, ChainLink, Choice, ChoiceKind, Location, Phase};
 use crate::projection::{self, Use};
 
 pub const MYSTICAL_SPACE_TYPHOON: u32 = 5318639;
@@ -132,7 +132,7 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
     // Not into a monster whose controller negates it for free every time.
     let usable = |t: &Turn, code: u32| -> Option<usize> {
         if s.allow_staple(t, code) && !ctx.wasted(code) {
-            t.activate(code)
+            t.activate(code).filter(|i| !(ctx.valley() && from_graveyard(t, t.choice(*i))))
         } else {
             None
         }
@@ -184,7 +184,8 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
             let worth_it = if crate::trial::on("project-main") {
                 projection::gain(s, t, &[], Use::Everything, 0) > agent::value(s, &ctx, Some(DARK_HOLE), None) * 8 / 10
             } else {
-                my_strength <= ctx.swept_strength(DARK_HOLE) && (opp_monsters.len() >= 2 || outclassed || my_monsters.is_empty())
+                let ours = if s.holds_back() && !my_monsters.is_empty() { my_strength + 1200 } else { my_strength };
+                ours <= ctx.swept_strength(DARK_HOLE) && (opp_monsters.len() >= 2 || outclassed || my_monsters.is_empty())
             };
             if !battle_does_it && worth_it {
                 return t.pick(i);
@@ -328,7 +329,7 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
             .filter(|c| ctx.view_data(c).is_monster())
             .max_by_key(|c| ctx.view_data(c).attack);
         if let Some(b) = best {
-            let ordinary = crate::trial::on("reborn-worth") && !reborn_worth(t, b);
+            let ordinary = s.saves_reborn() && !reborn_worth(t, b);
             if !ordinary && (ctx.view_data(b).attack >= 1600 || my_monsters.is_empty()) {
                 return t.pick_targeting(i, vec![b.at]);
             }
@@ -651,6 +652,32 @@ fn opens_us(t: &Turn, card: &CardView, attack: i32) -> bool {
     !ctx.my_turn() && attack >= 1400 && ctx.my_lp() >= 4000 && ctx.monsters(ctx.me).is_empty() && !battle_takes(t, card) && !attacker_answered(&ctx)
 }
 
+/// This activation is for a card in a Graveyard: under Necrovalley it does
+/// nothing, and what it costs is paid.
+pub fn from_graveyard(t: &Turn, choice: &Choice) -> bool {
+    const EMERGENCY_CALL: u32 = 13504844;
+    const FAULTROLL: u32 = 51808422;
+    const DOUBLE_EDGED_SWORD: u32 = 21007444;
+    const RETURN_OF_THE_SIX: u32 = 46874015;
+    const POT_OF_AVARICE: u32 = 67169062;
+    const ZEPHYROS: u32 = 14785765;
+    const INDOMITABLE: u32 = 55136228;
+    let Some(code) = choice.code().map(|c| t.ctx.canonical(c)) else { return false };
+    match code {
+        MONSTER_REBORN | CALL_OF_THE_HAUNTED | PREMATURE_BURIAL => true,
+        EMERGENCY_CALL | DOUBLE_EDGED_SWORD | RETURN_OF_THE_SIX | POT_OF_AVARICE | FAULTROLL => true,
+        ZEPHYROS | INDOMITABLE => choice.at().map_or(false, |at| at.location == Location::Graveyard),
+        _ => false,
+    }
+}
+
+/// Dark Hole in the hand is for what Cyber Dragon would not beat, and goes
+/// before it: Summoned first he would only be swept away with them.
+pub fn hole_first(t: &Turn, attack: i32) -> bool {
+    let ctx = t.ctx;
+    ctx.monsters(ctx.me).is_empty() && ctx.opp_best_attack() >= attack && t.activate(DARK_HOLE).is_some()
+}
+
 /// Another Set card of ours stops an attacker, and costs no Life Points: an
 /// ordinary one is left to it.
 fn attacker_answered(ctx: &Ctx) -> bool {
@@ -669,10 +696,10 @@ fn takes_the_field(ctx: &Ctx, attack: i32) -> bool {
     }
     let ours = ctx.monsters(ctx.me);
     if ours.is_empty() {
-        return crate::trial::on("warning-any") && attack >= 1000;
+        return attack >= 1000;
     }
     let best = ours.iter().map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
-    crate::trial::on("warning-beats") && attack >= 1700 && attack > best && ctx.my_lp() >= 6000
+    attack >= 1700 && attack > best && ctx.my_lp() >= 6000
 }
 
 /// Another card of ours on the chain already takes this monster.
@@ -940,6 +967,8 @@ fn saved_face_down<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<CardRef> {
     let worth = |c: &&CardView| agent::value(s, &ctx, None, Some(*c));
     let reached = match code {
         MIRROR_FORCE | BOTTOMLESS_TRAP_HOLE | TRAP_HOLE => ours.into_iter().filter(|c| c.position.face_up && doomed(&ctx, link, c.at)).collect::<Vec<_>>(),
+        // A monster turned face-down no longer attacks: Prison finds nothing.
+        DIMENSIONAL_PRISON if crate::trial::on("book-prison") => ours.into_iter().filter(|c| c.position.face_up && link.targets.contains(&c.at)).collect(),
         SMASHING_GROUND | FISSURE if ours.iter().filter(|c| c.position.face_up).count() == 1 => ours.into_iter().filter(|c| c.position.face_up).collect(),
         _ => return None,
     };
@@ -1028,6 +1057,9 @@ fn judgment<S: Strategy + ?Sized>(s: &S, t: &Turn, spent: Option<CardRef>) -> Re
             return Response::new(90.0);
         }
     }
+    // Life Points count for less than cards while there are many of them.
+    let light = crate::trial::on("judgment-light") && ctx.my_lp() >= 5000;
+    let price = if light { price * 6 / 10 } else { price };
     let worth = match t.hostile_top() {
         // A Spell or Trap: what it would take from us is worth the price,
         // and more than the Trap we give for it.
@@ -1045,7 +1077,7 @@ fn judgment<S: Strategy + ?Sized>(s: &S, t: &Turn, spent: Option<CardRef>) -> Re
         Hostile::Unseen => false,
     };
     // Next to a Solemn Warning that answers too (80), the cheaper goes first.
-    let score = if price > SOLEMN_WARNING_PRICE { 79.0 } else { 85.0 };
+    let score = if ctx.my_lp() / 2 > SOLEMN_WARNING_PRICE { 79.0 } else { 85.0 };
     if worth { Response::new(score) } else { Response::no() }
 }
 
@@ -1253,7 +1285,7 @@ fn chain_response<S: Strategy + ?Sized>(s: &S, t: &Turn, index: usize) -> Option
             (Hostile::No, Some((card, code))) if ctx.my_lp() > SOLEMN_WARNING_PRICE => {
                 let data = ctx.data(code);
                 let attack = card.attack.max(data.attack);
-                let worth = attack >= 1900 || data.is_extra() || (crate::trial::on("warning-open") && opens_us(t, card, attack)) || takes_the_field(&ctx, attack);
+                let worth = attack >= 1900 || data.is_extra() || opens_us(t, card, attack) || takes_the_field(&ctx, attack);
                 if worth && !answered_free(s, t, card) { Response::new(80.0) } else { Response::no() }
             }
             // Against an activation it is only offered when that activation

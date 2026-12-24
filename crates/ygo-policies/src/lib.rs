@@ -1547,6 +1547,151 @@ mod tests {
         assert_eq!(crate::registry::create("agents", db).unwrap().choose(&obs, &one), 0);
     }
 
+    /// The battle that ends the duel is not put off for a Summon, also when
+    /// a monster of theirs stands in the way of it.
+    #[test]
+    fn the_battle_that_ends_the_duel_comes_first() {
+        const FORTRESS: u32 = 5556499;
+        const RED_GADGET: u32 = 86445415;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(FORTRESS, 7, 2500, 1600, 0x36), creature(RED_GADGET, 4, 1300, 1500, 0x51), creature(1, 4, 1800, 1000, 0)].into_iter().collect()));
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, RED_GADGET, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let chosen = |theirs: i32| {
+            let mut obs = observation();
+            (obs.turn, obs.life_points) = (5, [8000, theirs]);
+            obs.cards = vec![
+                card(0, Location::Hand, 0, RED_GADGET, false),
+                monster(0, 0, Some(FORTRESS), Position::FACE_UP_ATTACK, 2500, 1600),
+                monster(0, 1, Some(1), Position::FACE_UP_ATTACK, 1800, 1000),
+                monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 1800, 1000),
+            ];
+            crate::registry::create("machina", db.clone()).unwrap().choose(&obs, &idle)
+        };
+        assert_eq!(chosen(2500), 1, "700 through their monster and 1,800 behind it");
+        assert_eq!(chosen(8000), 0);
+    }
+
+    /// Two thousand Life Points for the first attacker on an empty field of
+    /// ours; not for one that ours beats.
+    #[test]
+    fn solemn_warning_keeps_an_empty_field_from_being_taken() {
+        use crate::cards::types;
+        use crate::staples::SOLEMN_WARNING;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(1, 4, 1500, 1000, 0), creature(2, 4, 1900, 1000, 0), printed(SOLEMN_WARNING, types::TRAP | types::COUNTER, 0)].into_iter().collect()));
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(SOLEMN_WARNING, Location::SpellTrapZone, 0), choice(ChoiceKind::Pass)]);
+        let chosen = |ours: Vec<CardView>| {
+            let mut obs = observation();
+            (obs.turn, obs.turn_player) = (4, Some(1));
+            let summoned = monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 1500, 1000);
+            obs.event_cards = vec![(summoned.at, summoned.code)];
+            obs.cards = ours;
+            obs.cards.extend([card(0, Location::SpellTrapZone, 0, SOLEMN_WARNING, false), summoned]);
+            window.choices[crate::registry::create("macro-dd", db.clone()).unwrap().choose(&obs, &window)].kind
+        };
+        assert_eq!(chosen(vec![]), ChoiceKind::Activate);
+        assert_eq!(chosen(vec![monster(0, 0, Some(2), Position::FACE_UP_ATTACK, 1900, 1000)]), ChoiceKind::Pass);
+    }
+
+    /// Under Necrovalley nothing leaves a Graveyard: Monster Reborn waits.
+    #[test]
+    fn nothing_is_revived_under_necrovalley() {
+        use crate::staples::MONSTER_REBORN;
+        const FORTRESS: u32 = 5556499;
+        const NECROVALLEY: u32 = 47355498;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(FORTRESS, 7, 2500, 1600, 0x36)].into_iter().collect()));
+        let idle = decide(DecisionKind::Idle, None, vec![activate(MONSTER_REBORN, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, MONSTER_REBORN, false), card(0, Location::Graveyard, 0, FORTRESS, true)];
+        assert_eq!(crate::registry::create("machina", db.clone()).unwrap().choose(&obs, &idle), 0);
+        obs.cards.push(card(1, Location::SpellTrapZone, 5, NECROVALLEY, true));
+        assert_eq!(crate::registry::create("machina", db).unwrap().choose(&obs, &idle), 1);
+    }
+
+    /// Effect Veiler is no body; Gearframe, his attacks done, is a shield for
+    /// a better Machine.
+    #[test]
+    fn machina_keeps_veiler_and_equips_gearframe() {
+        const FORTRESS: u32 = 5556499;
+        const GEARFRAME: u32 = 42940404;
+        const VEILER: u32 = 97268402;
+        let mut machines = [creature(FORTRESS, 7, 2500, 1600, 0x36), creature(GEARFRAME, 4, 1800, 0, 0x36)];
+        for (_, data) in &mut machines { data.race = crate::cards::races::MACHINE; }
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(machines.into_iter().chain([creature(VEILER, 1, 0, 0, 0)]).collect()));
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, VEILER, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, VEILER, 0), from_hand(ChoiceKind::SetMonster, VEILER, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("machina", db.clone()).unwrap().choose(&obs, &idle), 2);
+        obs.phase = Some(Phase::Main2);
+        obs.cards = vec![monster(0, 0, Some(FORTRESS), Position::FACE_UP_ATTACK, 2500, 1600), monster(0, 1, Some(GEARFRAME), Position::FACE_UP_ATTACK, 1800, 0)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(GEARFRAME, Location::MonsterZone, 1), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("machina", db).unwrap().choose(&obs, &idle), 0);
+    }
+
+    /// Jin the Rain Shadow destroys what has 600 DEF and less: he meets the
+    /// attacker the rest of the hand does not beat.
+    #[test]
+    fn blackwing_sends_jin_at_a_low_defense() {
+        const JIN: u32 = 38562933;
+        const SHURA: u32 = 58820853;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(JIN, 1, 600, 500, 0x33), creature(SHURA, 4, 1800, 1200, 0x33), creature(1, 4, 2100, 600, 0)].into_iter().collect()));
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, SHURA, 0), from_hand(ChoiceKind::NormalSummon, JIN, 1), from_hand(ChoiceKind::SetMonster, SHURA, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, SHURA, false), card(0, Location::Hand, 1, JIN, false), monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 2100, 600)];
+        assert_eq!(crate::registry::create("blackwing", db).unwrap().choose(&obs, &idle), 1);
+    }
+
+    /// Kageki brings a Samurai from the hand, and Grandmaster comes beside
+    /// the two of them.
+    #[test]
+    fn six_samurai_start_with_kageki_beside_grandmaster() {
+        const KAGEKI: u32 = 2511717;
+        const KIZAN: u32 = 49721904;
+        const GRANDMASTER: u32 = 83039729;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(KAGEKI, 3, 200, 2000, 0x3d), creature(KIZAN, 4, 1800, 500, 0x3d), creature(GRANDMASTER, 5, 2100, 800, 0x3d)].into_iter().collect()));
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, KIZAN, 0), from_hand(ChoiceKind::NormalSummon, KAGEKI, 1), choice(ChoiceKind::EndTurn)]);
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, KIZAN, false), card(0, Location::Hand, 1, KAGEKI, false), card(0, Location::Hand, 2, GRANDMASTER, false)];
+        assert_eq!(crate::registry::create("six-samurai", db).unwrap().choose(&obs, &idle), 1);
+    }
+
+    /// Venus and two Shine Balls stand: Earth is Trishula, before Hyperion.
+    #[test]
+    fn agents_complete_trishula() {
+        use crate::cards::types;
+        const EARTH: u32 = 91188343;
+        const VENUS: u32 = 64734921;
+        const BALL: u32 = 39552864;
+        const HYPERION: u32 = 55794644;
+        const TRISHULA: u32 = 52687916;
+        let mut earth = creature(EARTH, 2, 1000, 800, 0x44);
+        earth.1.kind |= types::TUNER;
+        let mut trishula = creature(TRISHULA, 9, 2700, 2000, 0);
+        trishula.1.kind |= types::SYNCHRO;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([earth, trishula, creature(VENUS, 3, 1600, 0, 0x44), creature(BALL, 2, 500, 500, 0), creature(HYPERION, 8, 2700, 2100, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![
+            card(0, Location::Hand, 0, HYPERION, false),
+            card(0, Location::Hand, 1, EARTH, false),
+            CardView { level: 3, ..monster(0, 0, Some(VENUS), Position::FACE_UP_ATTACK, 1600, 0) },
+            CardView { level: 2, ..monster(0, 1, Some(BALL), Position::FACE_UP_DEFENSE, 500, 500) },
+            CardView { level: 2, ..monster(0, 2, Some(BALL), Position::FACE_UP_DEFENSE, 500, 500) },
+            card(0, Location::Extra, 0, TRISHULA, false),
+            CardView { code: None, ..card(1, Location::SpellTrapZone, 0, 0, false) },
+            card(1, Location::Graveyard, 0, BALL, true),
+        ];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SpecialSummon, HYPERION, 0), from_hand(ChoiceKind::NormalSummon, EARTH, 1), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("agents", db.clone()).unwrap().choose(&obs, &idle), 1);
+        // She is offered: nothing goes before her.
+        obs.cards.push(CardView { level: 2, ..monster(0, 3, Some(EARTH), Position::FACE_UP_ATTACK, 1000, 800) });
+        let her = Choice { kind: ChoiceKind::SpecialSummon, ..activate(TRISHULA, Location::Extra, 0) };
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SpecialSummon, HYPERION, 0), her, choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("agents", db).unwrap().choose(&obs, &idle), 1);
+    }
+
     /// Hoplomus Set is the first turn's play; with their field open the
     /// Summon goes to an attacker.
     #[test]
@@ -3743,6 +3888,10 @@ mod tests {
         obs.cards = vec![card(0, Location::Hand, 0, ONE_FOR_ONE, false), card(0, Location::Hand, 1, AIRBELLUM, false)];
         let idle = decide(DecisionKind::Idle, None, vec![activate(ONE_FOR_ONE, Location::Hand, 0),
             from_hand(ChoiceKind::NormalSummon, AIRBELLUM, 1), choice(ChoiceKind::EndTurn)]);
+        obs.turn = 1;
+        assert_eq!(policy.choose(&obs, &idle), 1, "what it brings on the first turn is lost on the second");
+        let mut policy = crate::registry::create("x-saber", Arc::new(MemoryCards([creature(AIRBELLUM, 3, 1600, 200, 0x100d)].into_iter().collect()))).unwrap();
+        obs.turn = 3;
         assert_eq!(policy.choose(&obs, &idle), 0);
     }
 

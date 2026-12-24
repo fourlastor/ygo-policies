@@ -15,8 +15,37 @@ const ORANGE: u32 = 17266660;
 const HECATRICE: u32 = 74968065;
 const VALHALLA: u32 = 1353770;
 const SANCTUARY: u32 = 56433456;
+const TRISHULA: u32 = 52687916;
 #[derive(Clone, Default)]
 pub struct Agents;
+
+impl Agents {
+    /// Venus, two Shine Balls and a Tuner of Level 2 (Earth, Orange Light) are
+    /// Trishula, who takes a card of the hand, the field and the Graveyard:
+    /// the deck's best turn. Is she in the Extra Deck, with enough to take?
+    fn trishula_calls(ctx: &Ctx) -> bool {
+        let field = !ctx.monsters(ctx.opp).is_empty() || !ctx.spell_traps(ctx.opp).is_empty();
+        let takes = [ctx.hand_size(ctx.opp) > 0, field, !ctx.graveyard(ctx.opp).is_empty()].iter().filter(|x| **x).count();
+        takes >= 2 && ctx.obs.pile(ctx.me, Location::Extra).any(|c| ctx.is(c, TRISHULA))
+    }
+
+    /// Hyperion is a target and no more on the first turn; and he does not
+    /// take the Agent who is about to be Trishula's material.
+    fn hyperion_waits(ctx: &Ctx) -> bool {
+        let spent = ctx.graveyard(ctx.me).iter().any(|c| ctx.is(c, EARTH) || ctx.is(c, VENUS));
+        let near = Self::standing(ctx, VENUS) >= 1 && Self::standing(ctx, BALL) >= 1
+            && (Self::tuner_up(ctx) || ctx.in_hand(EARTH) || ctx.in_hand(ORANGE)) && Self::trishula_calls(ctx);
+        (crate::trial::on("hyperion-later") && ctx.obs.turn == 1) || (near && !spent)
+    }
+
+    fn standing(ctx: &Ctx, code: u32) -> usize {
+        ctx.monsters(ctx.me).into_iter().filter(|c| c.position.face_up && ctx.is(c, code)).count()
+    }
+
+    fn tuner_up(ctx: &Ctx) -> bool {
+        ctx.monsters(ctx.me).into_iter().any(|c| c.position.face_up && c.level == 2 && ctx.view_data(c).is_tuner())
+    }
+}
 impl Strategy for Agents {
     fn value(&self, _ctx: &Ctx, code: u32) -> Option<i32> {
         Some(match code {
@@ -33,6 +62,30 @@ impl Strategy for Agents {
     }
     fn main_phase(&mut self, t: &mut Turn) -> Option<usize> {
         let ctx = t.ctx;
+        // Trishula before anything that Special Summons or spends her
+        // material; then Kristya, whom her four Fairies call: she comes by
+        // herself and brings one back, before Hyperion takes one of the four.
+        if Self::trishula_calls(&ctx) {
+            if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(TRISHULA), Some(Location::Extra)) {
+                return t.pick(i);
+            }
+        }
+        if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(KRISTYA), Some(Location::Hand)) {
+            return t.pick(i);
+        }
+        // Only the Tuner is missing, and the Graveyard has one.
+        if Self::trishula_calls(&ctx) && !ctx.valley() && !Self::tuner_up(&ctx)
+            && Self::standing(&ctx, VENUS) >= 1 && Self::standing(&ctx, BALL) >= 2 && ctx.free_monster_zones(ctx.me) > 0
+            && !(t.has(ChoiceKind::NormalSummon) && (ctx.in_hand(EARTH) || ctx.in_hand(ORANGE))) {
+            let tuner = ctx.graveyard(ctx.me).into_iter().find(|c| ctx.is(c, EARTH) || ctx.is(c, ORANGE));
+            if let Some(tuner) = tuner {
+                for code in [staples::CALL_OF_THE_HAUNTED, staples::MONSTER_REBORN] {
+                    if let Some(i) = t.activate(code) {
+                        return t.pick_targeting(i, vec![tuner.at]);
+                    }
+                }
+            }
+        }
         // Banishing an Agent from the hand gives up its Normal Summon: with
         // one still to be made, it is made first, and the field pays.
         let is_agent = |c: &&CardView| ctx.is(c, EARTH) || ctx.is(c, VENUS);
@@ -45,7 +98,7 @@ impl Strategy for Agents {
             ChoiceKind::SpecialSummon,
             Some(HYPERION),
             Some(Location::Hand),
-        ).filter(|_| !agent_first) {
+        ).filter(|_| !agent_first && !Self::hyperion_waits(&ctx)) {
             return t.pick(i);
         }
         if let Some(i) = t.activate_from(HYPERION, Location::MonsterZone) {
@@ -65,7 +118,9 @@ impl Strategy for Agents {
                 return t.pick(i);
             }
         }
-        if ctx.monsters(ctx.me).is_empty()
+        // On the first turn a body for Valhalla is a target and no more.
+        let valhalla_waits = crate::trial::on("valhalla-waits") && ctx.obs.turn == 1;
+        if ctx.monsters(ctx.me).is_empty() && !valhalla_waits
             && (ctx.in_hand(HYPERION) || ctx.in_hand(KRISTYA) || ctx.in_hand(VENUS))
         {
             if let Some(i) = t.activate(VALHALLA) {
@@ -85,7 +140,10 @@ impl Strategy for Agents {
             let needs_tributes = ctx.in_hand(KRISTYA) && ctx.monsters(ctx.me).len() < 2;
             // Shine Balls stand before their attackers, and lie in the
             // Graveyard for Hyperion.
-            let walls = crate::trial::on("venus-balls") && ctx.my_lp() >= 4000;
+            let walls = crate::trial::on("venus-balls") && ctx.my_lp() >= 4000
+                // All three of them, with a zone left for the Tuner: she and
+                // two of them are Trishula beside Earth or Orange Light.
+                || crate::trial::on("balls-out") && ctx.my_lp() > 2500 && (tuner || ctx.free_monster_zones(ctx.me) > 1);
             if tuner || needs_tributes || walls || ctx.monsters(ctx.opp).is_empty() {
                 if let Some(i) = t.activate_from(VENUS, Location::MonsterZone) {
                     return t.pick(i);
@@ -100,6 +158,17 @@ impl Strategy for Agents {
     fn summon_score(&self, t: &Turn, c: &Choice) -> Option<Option<f64>> {
         let ctx = t.ctx;
         let code = ctx.canonical(c.code()?);
+        // The Tuner that completes Trishula.
+        if c.kind == ChoiceKind::NormalSummon && matches!(code, EARTH | ORANGE) && !Self::tuner_up(&ctx)
+            && Self::standing(&ctx, VENUS) >= 1 && Self::standing(&ctx, BALL) >= 2 && Self::trishula_calls(&ctx) {
+            return Some(Some(if code == EARTH { 3900.0 } else { 3800.0 }));
+        }
+        // Venus and her Shine Balls first, Earth in the next turn: Earth alone
+        // is attacked and gone, and the four of them are Trishula.
+        if crate::trial::on("venus-first") && c.kind == ChoiceKind::NormalSummon && code == VENUS && ctx.in_hand(EARTH)
+            && ctx.my_lp() >= 4000 && ctx.opp_best_attack() <= 1600 && !Self::tuner_up(&ctx) {
+            return Some(Some(3300.0));
+        }
         Some(match (c.kind, code) {
             (ChoiceKind::NormalSummon, EARTH) => Some(3000.0),
             (ChoiceKind::NormalSummon, VENUS) => Some(
@@ -127,6 +196,14 @@ impl Strategy for Agents {
                 Some(1000.0)
             }
             (_, HYPERION | KRISTYA | support::HONEST) => None,
+            // Orange Light and a Fairy beside it stop a monster's effect from
+            // the hand; and beside Kristya there is no Synchro.
+            (ChoiceKind::NormalSummon | ChoiceKind::SetMonster, ORANGE | BALL)
+                if crate::trial::on("balls-kept") && ctx.face_up_on_field(ctx.me, KRISTYA) => None,
+            (ChoiceKind::NormalSummon, BALL)
+                if crate::trial::on("balls-kept") && ctx.monsters(ctx.opp).is_empty() && ctx.in_hand(ORANGE) => None,
+            (ChoiceKind::SetMonster, BALL)
+                if crate::trial::on("balls-kept") && ctx.in_hand(ORANGE) && ctx.my_lp() > 4000 => None,
             (ChoiceKind::NormalSummon, ORANGE)
                 if tactics::synchro_with_tuner(self, &ctx, 2).is_some() =>
             {
@@ -146,7 +223,17 @@ impl Strategy for Agents {
             _ => return None,
         })
     }
+    fn brings(&self, ctx: &Ctx, code: u32) -> bool {
+        // Earth a search, Venus her Shine Balls; Hyperion a card of theirs
+        // for each Fairy of the Graveyard.
+        let paid = ctx.graveyard(ctx.me).iter().any(|c| ctx.view_data(c).race & races::FAIRY != 0);
+        matches!(code, EARTH | VENUS) || code == HYPERION && paid && ctx.obs.turn != 1
+    }
+
     fn special_summon(&self, t: &Turn, c: &Choice) -> Option<bool> {
+        if t.ctx.canonical(c.code()?) == HYPERION && Self::hyperion_waits(&t.ctx) {
+            return Some(false);
+        }
         if t.ctx.canonical(c.code()?) == KRISTYA {
             return Some(!t.choices().any(|(_, c)| {
                 c.kind == ChoiceKind::SpecialSummon
@@ -180,6 +267,11 @@ impl Strategy for Agents {
                 ORANGE => 2500.0,
                 _ => value(self, &ctx, Some(code), None) as f64,
             });
+        }
+        // Valhalla brings the Tuner, the Normal Summon Venus: Trishula at once.
+        if crate::trial::on("valhalla-tuner") && t.decision.hint == Hint::SpecialSummon && source == Some(VALHALLA)
+            && matches!(code, ORANGE | EARTH) && ctx.in_hand(VENUS) && !ctx.obs.summon_used && ctx.my_lp() > 2500 && Self::trishula_calls(&ctx) {
+            return Some(if code == ORANGE { 7000.0 } else { 6500.0 });
         }
         if t.decision.hint == Hint::SpecialSummon && source == Some(VALHALLA) {
             return Some(if code == HYPERION {

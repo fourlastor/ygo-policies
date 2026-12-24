@@ -64,20 +64,97 @@ impl XSaber {
             .min()
     }
 
+    /// The best Synchro Monster two bodies of ours make this turn: those
+    /// face-up, the Set ones that may be turned up, and one of the hand while
+    /// the Normal Summon is there.
+    fn synchro_at_hand(&self, t: &Turn, with: Option<&CardView>) -> i32 {
+        let ctx = t.ctx;
+        let turned = |c: &CardView| {
+            t.choices().any(|(_, choice)| choice.kind == ChoiceKind::ChangePosition && choice.at() == Some(c.at))
+        };
+        let field: Vec<(bool, u32)> = ctx
+            .monsters(ctx.me)
+            .into_iter()
+            .filter(|c| with.map_or(true, |w| w.at != c.at) && (c.position.face_up || turned(c)))
+            .map(|c| (ctx.view_data(c).is_tuner(), if c.level > 0 { c.level } else { ctx.view_data(c).level }))
+            .collect();
+        let hand: Vec<(bool, u32)> = t
+            .choices()
+            .filter(|(_, c)| c.kind == ChoiceKind::NormalSummon)
+            .filter_map(|(_, c)| c.code())
+            .map(|code| ctx.data(ctx.canonical(code)))
+            .filter(|d| d.tributes() == 0)
+            .map(|d| (d.is_tuner(), d.level))
+            .collect();
+        let worth = |a: &(bool, u32), b: &(bool, u32)| if a.0 != b.0 { tactics::synchro_worth(self, &ctx, a.1 + b.1).unwrap_or(0) } else { 0 };
+        let bodies: Vec<(bool, u32)> = field.iter().chain(&hand).copied().collect();
+        match with {
+            Some(c) => {
+                let ours = (ctx.view_data(c).is_tuner(), ctx.view_data(c).level);
+                bodies.iter().map(|b| worth(&ours, b)).max().unwrap_or(0)
+            }
+            None => field.iter().flat_map(|a| bodies.iter().map(move |b| (a, b))).map(|(a, b)| worth(a, b)).max().unwrap_or(0),
+        }
+    }
+
+    /// One for One gives a body of 200 ATK for two cards: when it is the
+    /// second for the Faultroll of the hand, or completes a Synchro, or when
+    /// Ragigura brings back a better card than the one it cost.
+    fn one_leads(&self, t: &Turn) -> bool {
+        let ctx = t.ctx;
+        let set = t
+            .choices()
+            .filter(|(_, c)| c.kind == ChoiceKind::ChangePosition && t.view(c).map_or(false, |v| !v.position.face_up && Self::is_x_saber(&ctx, v)))
+            .count();
+        let summons: Vec<_> = t
+            .choices()
+            .filter(|(_, c)| c.kind == ChoiceKind::NormalSummon)
+            .filter_map(|(_, c)| c.code())
+            .map(|code| ctx.data(ctx.canonical(code)))
+            .filter(|d| d.in_set(SET_X_SABER) && d.tributes() == 0)
+            .collect();
+        let key = ctx.in_hand(FAULTROLL) && Self::x_sabers_up(&ctx) + set + usize::from(!summons.is_empty()) >= 1;
+        let field = ctx.monsters(ctx.me).into_iter().filter(|c| c.position.face_up).map(|c| (ctx.view_data(c).is_tuner(), c.level));
+        let hand = summons.iter().map(|d| (d.is_tuner(), d.level));
+        // Ragigura is no Tuner, Palomuro is one; both have Level 1.
+        let synchro = field.chain(hand).any(|(_, level)| tactics::synchro_worth(self, &ctx, level + 1).map_or(false, |w| w >= 2200));
+        let back = !ctx.valley()
+            && ctx.graveyard(ctx.me).iter().any(|c| Self::is_x_saber(&ctx, c) && ctx.view_data(c).is_monster() && value(self, &ctx, None, Some(c)) >= 2100);
+        key || synchro || back
+    }
+
+    /// Two face-up bodies this turn for the Faultroll of the hand.
+    fn faultroll_at_hand(t: &Turn) -> bool {
+        let ctx = t.ctx;
+        let set = t
+            .choices()
+            .filter(|(_, c)| c.kind == ChoiceKind::ChangePosition && t.view(c).map_or(false, |v| !v.position.face_up && Self::is_x_saber(&ctx, v)))
+            .count();
+        let summon = t.choices().any(|(_, c)| {
+            c.kind == ChoiceKind::NormalSummon
+                && c.code().map_or(false, |code| ctx.data(ctx.canonical(code)).in_set(SET_X_SABER) && ctx.data(ctx.canonical(code)).tributes() == 0)
+        });
+        ctx.in_hand(FAULTROLL) && Self::x_sabers_up(&ctx) + set + usize::from(summon) >= 2
+    }
+
     fn their_face_up_cards(ctx: &Ctx) -> usize {
         ctx.monsters(ctx.opp).iter().chain(ctx.spell_traps(ctx.opp).iter()).filter(|c| c.position.face_up).count()
     }
 }
 
 impl Strategy for XSaber {
+    fn saves_reborn(&self) -> bool {
+        true
+    }
+
     fn value(&self, ctx: &Ctx, code: u32) -> Option<i32> {
         let their_backrow = ctx.spell_traps(ctx.opp).len() as i32;
         Some(match code {
             // Three of their cards against 400 ATK; a guard for our own; no
             // Spell of theirs while it stands.
-            TRISHULA if crate::trial::on("saber-synchros") => 3400,
-            STARDUST if crate::trial::on("saber-synchros") => 2900,
-            NATURIA_BEAST if crate::trial::on("saber-synchros") => 2700,
+            TRISHULA => 3400,
+            STARDUST => 2900,
+            NATURIA_BEAST => 2700,
             XX_SABER_GOTTOMS => 3100,
             SOUZA => 2500,
             FAULTROLL => 2400,
@@ -105,8 +182,24 @@ impl Strategy for XSaber {
                 return t.pick(i);
             }
         }
+        // The Set ones are turned up for Faultroll or a Synchro before a
+        // Summon that would do less.
+        if ctx.main1() && ctx.obs.turn != 1 {
+            let set = t.find_where(|c| {
+                c.kind == ChoiceKind::ChangePosition
+                    && t.view(c).map_or(false, |v| {
+                        let open = ctx.monsters(ctx.opp).is_empty() && ctx.view_data(v).attack >= 500;
+                        !v.position.face_up
+                            && Self::is_x_saber(&ctx, v)
+                            && (Self::x_sabers_up(&ctx) < 2 && Self::faultroll_at_hand(t) || !open && self.synchro_at_hand(t, Some(v)) >= 2200)
+                    })
+            });
+            if let Some(i) = set {
+                return t.pick(i);
+            }
+        }
         // Ragigura or Palomuro starts the engine without spending the Normal Summon.
-        if let Some(i) = t.activate(ONE_FOR_ONE) {
+        if let Some(i) = t.activate(ONE_FOR_ONE).filter(|_| ctx.obs.turn != 1 && !(crate::trial::on("one-worth") && !self.one_leads(t))) {
             return t.pick(i);
         }
         // Faultroll as soon as two X-Sabers stand, and its revival every turn.
@@ -148,6 +241,19 @@ impl Strategy for XSaber {
         None
     }
 
+    /// With a wall to stand behind, Dark Hole waits for the second monster.
+    fn allow_staple(&self, t: &Turn, code: u32) -> bool {
+        let ctx = t.ctx;
+        if !(code == crate::staples::DARK_HOLE && crate::trial::on("hole-waits")) || ctx.monsters(ctx.opp).len() != 1 {
+            return true;
+        }
+        let wall = |c: &CardView| ctx.is(c, PASHUUL) || (ctx.is(c, EMMERSBLADE) && !ctx.monsters_banished());
+        let stands = ctx.monsters(ctx.me).into_iter().any(|c| !c.position.attack && wall(c));
+        let hand = t.has(ChoiceKind::SetMonster) && ctx.hand().into_iter().any(wall);
+        let big = ctx.monsters(ctx.opp).iter().any(|c| ctx.battle_stat(c) >= 2400);
+        !(stands || hand) || big || ctx.my_lp() <= 3000
+    }
+
     fn summon_score(&self, t: &Turn, choice: &Choice) -> Option<Option<f64>> {
         let ctx = t.ctx;
         let code = ctx.canonical(choice.code()?);
@@ -156,7 +262,7 @@ impl Strategy for XSaber {
         let recoverable = ctx.graveyard(ctx.me).iter().any(|c| Self::is_x_saber(&ctx, c));
         // Set, Emmersblade stops an attack and brings the X-Saber we want: the
         // Summon for a turn without a good attack.
-        if crate::trial::on("emmersblade-first") && choice.kind == ChoiceKind::SetMonster && code == EMMERSBLADE && !ctx.monsters_banished() {
+        if choice.kind == ChoiceKind::SetMonster && code == EMMERSBLADE && !ctx.monsters_banished() {
             let best_in_hand = ctx
                 .hand()
                 .into_iter()
@@ -164,7 +270,11 @@ impl Strategy for XSaber {
                 .map(|c| ctx.view_data(c).attack)
                 .max()
                 .unwrap_or(0);
-            let best = ctx.monsters(ctx.opp).iter().filter(|c| c.position.face_up || c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
+            let mut best = ctx.monsters(ctx.opp).iter().filter(|c| c.position.face_up || c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
+            // A Set monster he does not know is one 1,300 ATK may not beat.
+            if crate::trial::on("wall-first") && ctx.monsters(ctx.opp).iter().any(|c| !c.position.face_up && !c.known()) {
+                best = best.max(1400);
+            }
             // Saber Hole asks for a face-up X-Saber, and one of ours that
             // beats theirs, or a Synchro at hand, does more than a wall.
             let hole = ctx.hand().into_iter().chain(ctx.spell_traps(ctx.me)).any(|c| ctx.is(c, SABER_HOLE)) && up == 0;
@@ -177,10 +287,51 @@ impl Strategy for XSaber {
             if !hole && !stands && !synchro && !key && (ctx.obs.turn == 1 || best >= best_in_hand.max(1)) {
                 return Some(Some(2380.0));
             }
+            // Still a better body to leave Set than Pashuul.
+            if hole && !stands && !synchro && !key {
+                return Some(Some(1700.0));
+            }
+        }
+        if choice.kind == ChoiceKind::NormalSummon {
+            let data = ctx.data(code);
+            // The Synchro two bodies make costs no more than the Tribute.
+            if data.tributes() > 0 && ctx.main1() && ctx.obs.turn != 1 && (self.synchro_at_hand(t, None) >= 2200 || Self::faultroll_at_hand(t)) {
+                return Some(None);
+            }
+            // The body that completes one, after Faultroll's.
+            let completes = |c: &&CardView| {
+                c.position.face_up
+                    && ctx.view_data(c).is_tuner() != data.is_tuner()
+                    && tactics::synchro_worth(self, &ctx, c.level + data.level).map_or(false, |w| w >= 2200)
+            };
+            if data.tributes() == 0 && data.in_set(SET_X_SABER) && !(faultroll && up == 1) && ctx.obs.turn != 1 && ctx.monsters(ctx.me).iter().any(completes) {
+                return Some(Some(2300.0 + data.attack as f64 / 10.0));
+            }
+        }
+        // Gardestrike for a Tribute: the same as Gottoms below.
+        if choice.kind == ChoiceKind::NormalSummon && code == GARDESTRIKE {
+            let wall = ctx.monsters(ctx.opp).iter().map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
+            let over = wall >= ctx.my_best_attack() && ctx.data(code).attack > wall;
+            let cheapest = ctx.monsters(ctx.me).into_iter().map(|c| value(self, &ctx, None, Some(c))).min().unwrap_or(9999);
+            if !over && cheapest > 1200 {
+                return Some(None);
+            }
+        }
+        // Saber Slash waits for an X-Saber in Attack Position: the Summon that
+        // opens it, when it is not only Shi En's to negate.
+        if choice.kind == ChoiceKind::NormalSummon && ctx.data(code).tributes() == 0 && ctx.data(code).in_set(SET_X_SABER) {
+            let slashes = t.choices().filter(|(_, c)| c.kind == ChoiceKind::SetSpellTrap && c.code() == Some(SABER_SLASH)).count()
+                + ctx.spell_traps(ctx.me).iter().filter(|c| ctx.is(c, SABER_SLASH) && !c.position.face_up).count();
+            let stopped = usize::from(ctx.first_is_lost(&t.memory.activated));
+            let standing = ctx.monsters(ctx.me).iter().any(|c| c.position.face_up && c.position.attack && Self::is_x_saber(&ctx, c));
+            let wall = ctx.monsters(ctx.opp).iter().any(|c| c.position.face_up && ctx.battle_stat(c) >= ctx.data(code).attack);
+            if !standing && wall && slashes > stopped {
+                return Some(Some(2200.0 + ctx.data(code).attack as f64 / 10.0));
+            }
         }
         // A Tribute for 700 ATK more is a card lost: only over a wall none of
         // ours beats, or with one that was worth little.
-        if crate::trial::on("commander-waits") && choice.kind == ChoiceKind::NormalSummon && code == COMMANDER_GOTTOMS {
+        if choice.kind == ChoiceKind::NormalSummon && code == COMMANDER_GOTTOMS {
             let wall = ctx.monsters(ctx.opp).iter().map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
             let over = wall >= ctx.my_best_attack() && ctx.data(code).attack > wall;
             let cheapest = ctx.monsters(ctx.me).into_iter().map(|c| value(self, &ctx, None, Some(c))).min().unwrap_or(9999);
@@ -198,6 +349,15 @@ impl Strategy for XSaber {
             (ChoiceKind::NormalSummon, PASHUUL | PALOMURO) => {
                 tactics::synchro_with_tuner(self, &ctx, ctx.data(code).level).map(|_| 2000.0)
             }
+            // Something to turn up next turn; in the Graveyard it comes back
+            // when another Saber falls.
+            (ChoiceKind::SetMonster, PALOMURO) if (ctx.monsters(ctx.me).is_empty() || faultroll) => Some(1000.0),
+            // Before an attacker none of ours beats, Pashuul stands where the
+            // others fall.
+            (ChoiceKind::SetMonster, PASHUUL) if crate::trial::on("wall-first") && ctx.opp_best_attack() >= 1600 && {
+                let ours = ctx.hand().into_iter().filter(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).tributes() == 0).map(|c| ctx.view_data(c).attack).max().unwrap_or(0);
+                ctx.opp_best_attack() >= ours.max(ctx.my_best_attack())
+            } => Some(2050.0),
             // Battle protection buys time until Pashuul can become Synchro material.
             (ChoiceKind::SetMonster, PASHUUL) => Some(1600.0),
             (ChoiceKind::SetMonster, EMMERSBLADE) if ctx.opp_best_attack() > 1300 => Some(1500.0),
@@ -283,7 +443,7 @@ impl Strategy for XSaber {
         // another Emmersblade, that brings the next when it falls, or Pashuul,
         // whom battle does not destroy.
         let from = ctx.obs.chain.last().filter(|l| l.controller == ctx.me).map(|l| ctx.canonical(l.code)).or(t.memory.last_activated.map(|c| ctx.canonical(c)));
-        if crate::trial::on("emmersblade-chain") && !ctx.my_turn() && t.decision.hint == Hint::SpecialSummon && from == Some(EMMERSBLADE) && member.at.location == Location::Deck {
+        if !ctx.my_turn() && t.decision.hint == Hint::SpecialSummon && from == Some(EMMERSBLADE) && member.at.location == Location::Deck {
             return Some(match code {
                 EMMERSBLADE if !ctx.monsters_banished() => 9000.0,
                 FULHELMKNIGHT => 8000.0,
@@ -292,8 +452,12 @@ impl Strategy for XSaber {
             });
         }
         // Emergency Call too: one of its two is a wall.
-        if crate::trial::on("emmersblade-chain") && !ctx.my_turn() && from == Some(EMERGENCY_CALL) && code == EMMERSBLADE && !ctx.monsters_banished() {
+        if !ctx.my_turn() && from == Some(EMERGENCY_CALL) && code == EMMERSBLADE && !ctx.monsters_banished() {
             return Some(2350.0);
+        }
+        // Palomuro comes back from the Graveyard: the one to send there.
+        if code == PALOMURO && member.at.location == Location::Hand && matches!(t.decision.hint, Hint::ToGraveyard | Hint::Discard) {
+            return Some(-100.0);
         }
         // With Faultroll already in hand, find a Normal Summonable partner.
         if t.decision.hint == Hint::AddToHand && member.at.location == Location::Deck
@@ -313,8 +477,8 @@ impl Strategy for XSaber {
     fn position(&self, t: &Turn, code: u32) -> Option<Position> {
         let ctx = t.ctx;
         // Face-up in Defense Position, Pashuul burns us every turn: 1,000 in
-        // our next Standby Phase, less than their attackers do now.
-        let wall = crate::trial::on("emmersblade-chain") && !ctx.my_turn() && ctx.opp_best_attack() > 1300;
+        // their Standby Phase, less than their attackers do now.
+        let wall = !ctx.my_turn() && ctx.opp_best_attack() > 1300;
         match ctx.canonical(code) {
             PASHUUL if wall && ctx.opp_best_attack() >= 1100 => Some(Position::FACE_UP_DEFENSE),
             PASHUUL => Some(Position::FACE_UP_ATTACK),

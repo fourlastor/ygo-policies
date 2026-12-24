@@ -367,6 +367,25 @@ pub trait Strategy: Send {
     fn special_summon(&self, t: &Turn, choice: &Choice) -> Option<bool> {
         None
     }
+    /// Does this monster's Summon bring something besides the body: a search,
+    /// a counter for one, a removal, a Synchro?
+    fn brings(&self, ctx: &Ctx, code: u32) -> bool {
+        false
+    }
+    /// Bodies wait in the hand: none for free on the first turn, no third
+    /// beside two that win as fast ([`tactics::enough`]), and no Dark Hole
+    /// over a field of ours that is nearly as good as theirs.
+    fn holds_back(&self) -> bool {
+        crate::trial::on("holds-back")
+    }
+    /// A Set monster is turned up for the Synchro Monster it makes.
+    fn flips_for_synchro(&self) -> bool {
+        crate::trial::on("flip-synchro")
+    }
+    /// Monster Reborn waits for more than an ordinary body.
+    fn saves_reborn(&self) -> bool {
+        crate::trial::on("reborn-worth")
+    }
     /// Contextual Extra Deck summon score in the same units as `value`.
     /// `None` preserves the shared timing and ranking; `Some(None)` declines
     /// this summon. An explicit score also owns the open-field attack trade,
@@ -588,10 +607,8 @@ fn lost_first(t: &Turn, code: u32, worth: i32) -> bool {
 
 fn idle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
     // Nothing else comes before the battle that ends the duel.
-    if crate::trial::on("lethal") {
-        if let Some(i) = crate::lethal::idle(s, t) {
-            return Some(i);
-        }
+    if let Some(i) = crate::lethal::idle(s, t) {
+        return Some(i);
     }
     if let Some(i) = bait(s, t) {
         return Some(i);
@@ -601,7 +618,10 @@ fn idle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
         if let Some(i) = staples::clear_backrow(s, t) {
             return Some(i);
         }
-        let attacker = tactics::normal_summon(s, t).filter(|i| {
+        // With damage to spare one more attacker is only one more to lose.
+        let ours: Vec<i32> = t.ctx.monsters(t.ctx.me).iter().filter(|c| t.ctx.can_attack(c)).map(|c| c.attack.max(0)).collect();
+        let spare = ours.len() >= 2 && ours.iter().sum::<i32>() - ours.iter().max().copied().unwrap_or(0) >= t.ctx.opp_lp();
+        let attacker = tactics::normal_summon(s, t).filter(|_| !(spare && s.holds_back())).filter(|i| {
             let choice = t.choice(*i);
             choice.kind == ChoiceKind::NormalSummon && choice.code().map_or(false, |c| t.ctx.data(c).tributes() == 0)
         });
@@ -632,11 +652,18 @@ fn idle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
             return Some(i);
         }
     }
+    if s.flips_for_synchro() {
+        if let Some(i) = tactics::flip_for_synchro(s, t) {
+            return t.pick(i);
+        }
+    }
     if let Some(i) = tactics::normal_summon(s, t) {
         return t.pick(i);
     }
     let special = t.find_where(|c| {
-        c.kind == ChoiceKind::SpecialSummon && c.at().map(|a| a.location) != Some(Location::Extra)
+        c.kind == ChoiceKind::SpecialSummon
+            && c.at().map(|a| a.location) != Some(Location::Extra)
+            && !c.code().map_or(false, |code| tactics::body_waits(s, t, code))
     });
     if let Some(i) = special {
         let choice = t.choice(i);
@@ -676,6 +703,9 @@ fn idle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
 /// against Spells): keep it for later.
 fn wasted(t: &Turn, index: usize) -> bool {
     let choice = t.choice(index);
+    if choice.kind == ChoiceKind::Activate && t.ctx.valley() && staples::from_graveyard(t, choice) {
+        return true;
+    }
     let played = choice.at().map_or(false, |at| match at.location {
         Location::Hand | Location::MonsterZone => true,
         Location::SpellTrapZone => t.view(choice).map_or(false, |v| !v.position.face_up),
@@ -687,10 +717,8 @@ fn wasted(t: &Turn, index: usize) -> bool {
 // ---- Battle Phase ------------------------------------------------------------
 
 fn battle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
-    if crate::trial::on("lethal") {
-        if let Some(i) = crate::lethal::battle(t) {
-            return Some(i);
-        }
+    if let Some(i) = crate::lethal::battle(t) {
+        return Some(i);
     }
     if let Some(i) = s.battle(t) {
         return Some(i);

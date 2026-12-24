@@ -10,7 +10,7 @@
 
 use crate::agent::{value, Outcome, Response, Strategy, Turn};
 use crate::ctx::Ctx;
-use crate::model::{CardView, Choice, ChoiceKind, Hint, Location, Member, Position};
+use crate::model::{CardView, Choice, ChoiceKind, DecisionKind, Hint, Location, Member, Position};
 use crate::tactics::default_outcome;
 
 pub const DECK: &str = "Fight, Gladiators!";
@@ -84,6 +84,13 @@ impl Gladiator {
         seen < copies
     }
 
+    /// A Gladiator Beast card of the Graveyard that may go back to the Deck.
+    fn returns(ctx: &Ctx, card: &CardView) -> bool {
+        let code = ctx.canonical(card.code.unwrap_or(0));
+        let last = |code| ctx.count_in(ctx.me, Location::Graveyard, code) <= 1;
+        ctx.view_data(card).in_set(SET_GLADIATOR_BEAST) && code != INDOMITABLE && !(matches!(code, BESTIARI | WAR_CHARIOT) && last(code))
+    }
+
     /// What a tag-out by Test Tiger would do now: it is a card spent, so it
     /// takes one of theirs, or brings back what fuses or what negates.
     fn tiger_pays(ctx: &Ctx) -> bool {
@@ -94,6 +101,25 @@ impl Gladiator {
             || (prey && Self::left(ctx, MURMILLO, 1))
             || (grave(BESTIARI) && Self::gyzarus_has_targets(ctx) && ctx.free_monster_zones(ctx.me) >= 2)
             || (grave(WAR_CHARIOT) && !ctx.in_hand(WAR_CHARIOT))
+    }
+
+    /// A Beast of ours has an attack to make: it tags out by itself, and Test
+    /// Tiger afterwards tags a second time.
+    fn swings(ctx: &Ctx) -> bool {
+        let theirs = ctx.monsters(ctx.opp);
+        ctx.monsters(ctx.me).into_iter().any(|c| {
+            c.position.face_up && c.position.attack && Self::is_beast(ctx, c) && ctx.can_attack(c)
+                && (theirs.is_empty() || theirs.iter().any(|x| if x.known() { c.attack > ctx.battle_stat(x) } else { c.attack >= 1600 }))
+        })
+    }
+
+    /// Tagged out by Test Tiger now, a Beast of ours becomes Gyzarus now.
+    fn tiger_fuses(ctx: &Ctx) -> bool {
+        let up = ctx.monsters(ctx.me).into_iter().filter(|c| c.position.face_up && Self::is_beast(ctx, c)).count();
+        let extra = ctx.pile(ctx.me, Location::Extra).iter().any(|c| ctx.is(c, GYZARUS));
+        extra && Self::gyzarus_has_targets(ctx)
+            && ((ctx.count_in(ctx.me, Location::Graveyard, BESTIARI) > 0 && ctx.free_monster_zones(ctx.me) >= 2)
+                || (up >= 2 && (Self::left(ctx, BESTIARI, 1) || ctx.face_up_on_field(ctx.me, BESTIARI))))
     }
 
     /// Hoplomus Set stands up to 2,100 ATK and, once attacked, tags out for
@@ -111,6 +137,16 @@ impl Gladiator {
         no_attack && best <= 2300 && !ctx.monsters(ctx.me).iter().any(|c| c.position.face_up && c.attack >= 1500)
     }
 
+    fn gyzarus_late(t: &Turn) -> bool {
+        crate::trial::on("gyzarus-two") && t.decision.kind == DecisionKind::Idle && !(t.ctx.main1() && t.has(ChoiceKind::EnterBattle))
+    }
+
+    /// Hoplomus (700 ATK) attacks this and is still there to tag out, for at
+    /// most 1,000 Life Points.
+    fn hoplomus_bounces(ctx: &Ctx, target: &CardView) -> bool {
+        target.known() && if target.position.attack { target.attack < 700 } else { ctx.battle_stat(target) <= 1700 }
+    }
+
     /// Which Beast to bring from the deck for this board.
     fn tag_in_score(ctx: &Ctx, code: u32) -> f64 {
         let opp_backrow = ctx.spell_traps(ctx.opp).len();
@@ -121,6 +157,12 @@ impl Gladiator {
             // A Beast or a card of theirs back in the hand is a card more,
             // every time.
             EQUESTE if crate::trial::on("equeste-more") && ctx.graveyard(ctx.me).iter().any(|c| Self::is_beast(ctx, c) || ctx.is(c, WAR_CHARIOT)) && opp_backrow <= 1 => 3150.0,
+            // Bestiari at the end of their battle, with another Beast to stand
+            // beside her in our turn, is Gyzarus: two cards of theirs, not one.
+            BESTIARI if !ctx.my_turn()
+                && ctx.pile(ctx.me, Location::Extra).iter().any(|c| ctx.is(c, GYZARUS))
+                && ctx.monsters(ctx.opp).len() + opp_backrow >= 2
+                && (ctx.hand().into_iter().any(|c| Self::is_beast(ctx, c) && ctx.view_data(c).level <= 4) || ctx.in_hand(PROVING_GROUND)) => 3500.0,
             // Darius revives the named Gyzarus material; Equeste recycles our negate.
             DARIUS if ctx.graveyard(ctx.me).iter().any(|c| ctx.is(c, BESTIARI)) && ctx.free_monster_zones(ctx.me) >= 2
                 && ctx.pile(ctx.me, Location::Extra).iter().any(|c| ctx.is(c, GYZARUS)) => 3400.0,
@@ -182,6 +224,17 @@ impl Strategy for Gladiator {
                 return t.pick(i);
             }
         }
+        // Indomitable comes back for two Beasts that have done their work: a
+        // battle won, every turn.  Bestiari and War Chariot stay for Darius
+        // and Equeste.
+        if ctx.my_turn() {
+            let spent = ctx.graveyard(ctx.me).into_iter().filter(|c| Self::returns(&ctx, c)).count();
+            if spent >= 2 {
+                if let Some(i) = t.activate_from(INDOMITABLE, Location::Graveyard) {
+                    return t.pick(i);
+                }
+            }
+        }
         // Copy Bestiari when the name enables contact Fusion or Test Tiger.
         // Bestiari in the Graveyard is what Darius brings back for Gyzarus.
         let for_darius = ctx.count_in(ctx.me, Location::Graveyard, BESTIARI) == 0;
@@ -191,14 +244,31 @@ impl Strategy for Gladiator {
             }
         }
         // Resolve Gyzarus's removal before committing three bodies to Heraklinos.
+        // In Main Phase 2 he cannot attack and tag back out: for one card he
+        // is two Beasts spent and a target.
         let opp_cards = ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len();
-        if opp_cards >= 1 {
+        if opp_cards >= if Self::gyzarus_late(t) { 2 } else { 1 } {
             if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(GYZARUS), Some(Location::Extra)) {
                 return t.pick(i);
             }
         }
-        if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(HERAKLINOS), Some(Location::Extra)) {
+        if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(HERAKLINOS), Some(Location::Extra)).filter(|_| !crate::trial::on("no-heraklinos")) {
             return t.pick(i);
+        }
+        // Hoplomus turned up attacks what cannot hurt him and tags out for the
+        // Beast we want, instead of waiting to be attacked.
+        if ctx.main1() && t.has(ChoiceKind::EnterBattle) {
+            let theirs = ctx.monsters(ctx.opp);
+            let safe = theirs.is_empty() || theirs.iter().any(|c| Self::hoplomus_bounces(&ctx, c));
+            if safe {
+                let turned = t.find_where(|c| {
+                    c.kind == ChoiceKind::ChangePosition
+                        && c.at().and_then(|at| ctx.card(at)).map_or(false, |v| ctx.is(v, HOPLOMUS) && !v.position.attack)
+                });
+                if let Some(i) = turned {
+                    return t.pick(i);
+                }
+            }
         }
         // Test Tiger: re-summon a Beast "by a Gladiator Beast effect".
         if let Some(i) = t.activate_from(TEST_TIGER, Location::MonsterZone) {
@@ -217,7 +287,10 @@ impl Strategy for Gladiator {
     fn summon_score(&self, t: &Turn, choice: &Choice) -> Option<Option<f64>> {
         let ctx = t.ctx;
         let code = ctx.canonical(choice.code()?);
-        let tiger = ctx.in_hand(TEST_TIGER) && Self::tiger_pays(&ctx);
+        // Hoplomus Set before Test Tiger too: a small Beast tagged out at once
+        // is two cards for one of theirs, and no wall.
+        let tiger = ctx.in_hand(TEST_TIGER) && Self::tiger_pays(&ctx)
+            && !(crate::trial::on("wall-over-tiger") && ctx.in_hand(HOPLOMUS) && Self::wall_first(&ctx) && !Self::tiger_fuses(&ctx));
         if choice.kind == ChoiceKind::SetMonster && code == HOPLOMUS && !tiger && Self::wall_first(&ctx) {
             return Some(Some(2300.0));
         }
@@ -242,17 +315,25 @@ impl Strategy for Gladiator {
             BLACK_ROSE | RED_DRAGON_ARCHFIEND => false,
             // Gyzarus spends two Beasts for its removal: with nothing of
             // theirs to destroy it waits, here as in the plan.
-            GYZARUS => ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len() >= 1,
+            GYZARUS => ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len() >= if Self::gyzarus_late(t) { 2 } else { 1 },
+            // The attack first: it tags out by itself, and a Beast lost to it
+            // does not take Test Tiger along.
+            TEST_TIGER if ctx.main1() && t.has(ChoiceKind::EnterBattle)
+                && Self::swings(&ctx) && !Self::tiger_fuses(&ctx) => false,
             TEST_TIGER => Self::control_beast(&ctx) && Self::tiger_pays(&ctx),
             _ => true,
         })
     }
 
     fn attack_trick(&self, ctx: &Ctx, attacker: &CardView) -> i32 {
-        if Self::is_beast(ctx, attacker) && ctx.in_hand(INDOMITABLE) { 500 } else { 0 }
+        let set = ctx.spell_traps(ctx.me).iter().any(|c| ctx.is(c, INDOMITABLE));
+        if Self::is_beast(ctx, attacker) && (set || ctx.in_hand(INDOMITABLE)) { 500 } else { 0 }
     }
 
     fn attack_outcome(&self, ctx: &Ctx, attacker: &CardView, target: &CardView) -> Option<Outcome> {
+        if ctx.is(attacker, HOPLOMUS) && Self::hoplomus_bounces(ctx, target) {
+            return Some(Outcome::Win { trick: false });
+        }
         if !Self::is_beast(ctx, attacker) || ctx.is(attacker, HOPLOMUS) {
             return None;
         }
@@ -338,6 +419,11 @@ impl Strategy for Gladiator {
             && t.memory.last_activated.map(|c| ctx.canonical(c)) == Some(DARIUS)
             && ctx.pile(ctx.me, Location::Extra).iter().any(|c| ctx.is(c, GYZARUS)) {
             return Some(4000.0);
+        }
+        if member.at.location == Location::Graveyard && t.decision.hint == Hint::ToDeck {
+            let gone = ctx.card(member.at).map_or(false, |c| Self::returns(&ctx, c));
+            let extra = matches!(code, GYZARUS | HERAKLINOS);
+            return Some(if !gone { -1000.0 } else if extra { 5000.0 } else { value(self, &ctx, Some(code), None) as f64 });
         }
         let beast = ctx.data(code).in_set(SET_GLADIATOR_BEAST) && ctx.data(code).is_monster();
         // A hand search needs a playable Normal Summon, not a tag-only effect.

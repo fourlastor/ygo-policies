@@ -143,6 +143,10 @@ impl Blackwing {
 
     fn choose_synchro(&self, t: &Turn) -> Option<usize> {
         let ctx = t.ctx;
+        // Sirocco has given one of ours the ATK of all: it attacks first.
+        if ctx.main1() && t.has(ChoiceKind::EnterBattle) && t.memory.activated.iter().any(|c| ctx.canonical(*c) == SIROCCO) {
+            return None;
+        }
         let options: Vec<usize> = t
             .choices()
             .filter(|(i, c)| {
@@ -278,6 +282,29 @@ impl Strategy for Blackwing {
             let over = wall >= ctx.my_best_attack() && data.attack + rest > wall;
             return Some(over.then_some(3000.0));
         }
+        if code == JIN {
+            let theirs = ctx.monsters(ctx.opp);
+            // It destroys what it battles face-up with a DEF of 600 or less.
+            let prey = theirs.iter().filter(|c| c.position.face_up && c.defense <= data.attack).map(|c| c.attack).max();
+            let ours = ctx
+                .hand()
+                .iter()
+                .filter(|c| ctx.view_data(c).is_monster() && (ctx.view_data(c).level <= 4 || (mine.is_empty() && !theirs.is_empty())))
+                .map(|c| ctx.view_data(c).attack)
+                .max()
+                .unwrap_or(0)
+                .max(ctx.my_best_attack());
+            // With a Blackwing of ours it is a Synchro of 2,300 ATK or more.
+            let partner = mine.iter().any(|c| c.position.face_up && !ctx.view_data(c).is_tuner() && Self::is_blackwing(&ctx, c) && (3..=5).contains(&c.level));
+            // Set it holds nothing, but it pays for Icarus Attack.
+            let pays = ctx.in_hand(ICARUS_ATTACK) || ctx.spell_traps(ctx.me).iter().any(|c| ctx.is(c, ICARUS_ATTACK));
+            match choice.kind {
+                ChoiceKind::NormalSummon if ctx.main1() && t.has(ChoiceKind::EnterBattle) && prey.map_or(false, |p| p >= 1500 && ours <= p) => return Some(Some(2350.0)),
+                ChoiceKind::NormalSummon if partner && ctx.opp_best_attack() >= ctx.my_best_attack() && ctx.opp_best_attack() > 0 => return Some(Some(2250.0)),
+                ChoiceKind::SetMonster if !pays && crate::tactics::idle_body(&ctx, data.defense) => return Some(None),
+                _ => {}
+            }
+        }
         let revive = code == BLIZZARD
             && ctx.graveyard(ctx.me).iter().any(|c| {
                 let d = ctx.view_data(c);
@@ -313,6 +340,20 @@ impl Strategy for Blackwing {
         })
     }
 
+    fn holds_back(&self) -> bool {
+        true
+    }
+
+    fn flips_for_synchro(&self) -> bool {
+        true
+    }
+
+    fn brings(&self, ctx: &Ctx, code: u32) -> bool {
+        // Gale halves a monster, and with a Blackwing beside it is a Synchro.
+        // Black Whirlwind finds one for every one Normal Summoned.
+        code == GALE && !ctx.monsters(ctx.opp).is_empty() || ctx.face_up_on_field(ctx.me, BLACK_WHIRLWIND) && !ctx.obs.summon_used
+    }
+
     fn special_summon(&self, _t: &Turn, choice: &Choice) -> Option<bool> {
         // Extra Deck summons are chosen in `main_phase_late`.
         Some(choice.at().map(|a| a.location) != Some(Location::Extra))
@@ -321,6 +362,28 @@ impl Strategy for Blackwing {
     fn main_phase_late(&mut self, t: &mut Turn) -> Option<usize> {
         let ctx = t.ctx;
         let opp = ctx.monsters(ctx.opp);
+        if crate::trial::on("zephyros-more") && ctx.my_lp() > 1200 {
+            if let Some(i) = t.activate_from(ZEPHYROS, Location::Graveyard) {
+                // A Blackwing that has attacked, or that can be Summoned
+                // again, goes back to the hand and Zephyros stands in its
+                // place: a card gained, once a duel.
+                let done = !ctx.main1() || !t.has(ChoiceKind::EnterBattle);
+                let again = !ctx.obs.summon_used;
+                let back = ctx
+                    .monsters(ctx.me)
+                    .into_iter()
+                    .filter(|c| c.position.face_up && Self::is_blackwing(&ctx, c) && c.at.location == Location::MonsterZone)
+                    .filter(|c| {
+                        let code = ctx.canonical(c.code.unwrap_or(0));
+                        let once_more = matches!(code, GALE | BLIZZARD | JIN | KALUT);
+                        ctx.view_data(c).level <= 4 && (once_more || done || again)
+                    })
+                    .min_by_key(|c| (match ctx.canonical(c.code.unwrap_or(0)) { BLIZZARD => 0, GALE => 1, KALUT => 2, JIN => 3, _ => 4 }, c.attack));
+                if let Some(back) = back {
+                    return t.pick_targeting(i, vec![back.at]);
+                }
+            }
+        }
         if let Some(i) = t.activate_from(ZEPHYROS, Location::Graveyard) {
             if let Some(at) = self.cheap_bounce(&ctx) {
                 return t.pick_targeting(i, vec![at]);
@@ -456,6 +519,8 @@ impl Strategy for Blackwing {
                     Response::no()
                 }
             }
+            // After every Summon of the turn, not in the first window after his.
+            SIROCCO => Response::no(),
             SIROCCO => match Self::sirocco_target(&ctx) {
                 Some(at) => Response::targeting(15.0, vec![at]),
                 None => Response::no(),
