@@ -72,7 +72,37 @@ impl Gladiator {
             && Self::left(ctx, BESTIARI, 1)
             && !ctx.face_up_on_field(ctx.me, BESTIARI)
             && !ctx.in_hand(BESTIARI);
-        summon_left && (!in_hand || fuses)
+        // Or for the Beast that beats what none of the hand's does: an attack
+        // won is a Beast of our choice from the Deck.
+        let best = |beasts: &[u32]| beasts.iter().filter(|b| ctx.in_hand(**b)).map(|b| ctx.data(*b).attack).max().unwrap_or(0);
+        let ours = best(&[LAQUARI, DARIUS, EQUESTE, BESTIARI]).max(
+            ctx.monsters(ctx.me).into_iter().filter(|c| ctx.can_attack(c) && Self::is_beast(ctx, c)).map(|c| c.attack).max().unwrap_or(0),
+        );
+        let weakest = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).min();
+        let answers = code == PROVING_GROUND
+            && ctx.main1()
+            && Self::left(ctx, LAQUARI, 3)
+            && weakest.map_or(false, |w| ours <= w && w < ctx.data(LAQUARI).attack);
+        summon_left && (!in_hand || fuses || answers)
+    }
+
+    /// Normal Summoned now, this Beast is the other half of Gyzarus: Bestiari
+    /// stands already, or it is Bestiari and another Beast stands.
+    fn completes_gyzarus(t: &Turn, code: u32) -> bool {
+        let ctx = t.ctx;
+        ctx.data(code).in_set(SET_GLADIATOR_BEAST)
+            && Self::gyzarus_pays(t)
+            && ctx.pile(ctx.me, Location::Extra).iter().any(|c| ctx.is(c, GYZARUS))
+            && (ctx.face_up_on_field(ctx.me, BESTIARI) || code == BESTIARI && Self::control_beast(&ctx))
+    }
+
+    /// A small Beast that has a safe attack tags out for the one we want.
+    fn small_attack(t: &Turn, code: u32) -> bool {
+        let ctx = t.ctx;
+        let attack = ctx.data(code).attack;
+        let theirs = ctx.monsters(ctx.opp);
+        ctx.main1() && t.has(ChoiceKind::EnterBattle)
+            && (theirs.is_empty() || theirs.iter().any(|c| if code == HOPLOMUS { Self::hoplomus_bounces(&ctx, c) } else { c.known() && attack > ctx.battle_stat(c) }))
     }
 
     /// Is one of our `copies` of this card still unseen, in the Deck?
@@ -306,6 +336,13 @@ impl Strategy for Gladiator {
             && !(crate::trial::on("wall-over-tiger") && ctx.in_hand(HOPLOMUS) && Self::wall_first(&ctx) && !Self::tiger_fuses(&ctx));
         if choice.kind == ChoiceKind::SetMonster && code == HOPLOMUS && !tiger && Self::wall_first(&ctx) {
             return Some(Some(2300.0));
+        }
+        if choice.kind == ChoiceKind::NormalSummon && Self::completes_gyzarus(t, code) {
+            // The one worth least of them goes back to the Deck with her.
+            return Some(Some(3200.0 - value(self, &ctx, Some(code), None) as f64 / 10.0));
+        }
+        if choice.kind == ChoiceKind::NormalSummon && matches!(code, HOPLOMUS | MURMILLO | SECUTOR) && Self::small_attack(t, code) {
+            return Some(Some(1700.0 + ctx.data(code).attack as f64 / 10.0));
         }
         Some(match (choice.kind, code) {
             // Even a small Beast is useful when Test Tiger can immediately tag it out.

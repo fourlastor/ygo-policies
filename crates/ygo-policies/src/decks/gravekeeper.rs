@@ -86,6 +86,21 @@ impl Gravekeeper {
         })
     }
 
+    /// Does a Gravekeeper of the hand, Normal Summoned now, attack for
+    /// something: their open field, or a monster it beats?
+    fn good_attack(t: &Turn) -> bool {
+        let ctx = t.ctx;
+        let theirs = ctx.monsters(ctx.opp);
+        ctx.main1() && t.has(ChoiceKind::EnterBattle)
+            && ctx.hand().into_iter().filter(|c| Self::is_gravekeeper(&ctx, c) && ctx.view_data(c).tributes() == 0 && !ctx.is(c, SPY)).any(|c| {
+                let attack = ctx.view_data(c).attack + Self::bonus(&ctx);
+                attack >= 1500 && (theirs.is_empty() || theirs.iter().any(|x| {
+                    let stat = if ctx.is(c, ASSAILANT) && Self::valley_or_priestess(&ctx) && x.position.face_up { x.attack.min(x.defense) } else { ctx.battle_stat(x) };
+                    x.known() && attack > stat
+                }))
+            })
+    }
+
     fn gravekeepers_in_graveyard(ctx: &Ctx) -> usize {
         ctx.graveyard(ctx.me).iter().filter(|c| Self::is_gravekeeper(ctx, c)).count()
     }
@@ -153,13 +168,21 @@ impl Strategy for Gravekeeper {
                 return t.pick(i);
             }
         }
-        // Descendant: a spent Gravekeeper for their best card.
+        // Descendant: a spent Gravekeeper for their best card.  Before the
+        // battle that is the monster none of ours beats: for the rest the
+        // comrade attacks first, and pays when he has.
+        let ahead = crate::trial::on("descendant-fights") && ctx.main1() && t.has(ChoiceKind::EnterBattle);
+        let few = crate::trial::on("descendant-fights") && !ahead
+            && ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).count() < 3
+            && !ctx.hand().iter().any(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).tributes() == 0);
         if let Some(i) = t.activate_from(DESCENDANT, Location::MonsterZone) {
             let target = ctx
                 .monsters(ctx.opp)
                 .into_iter()
                 .chain(ctx.spell_traps(ctx.opp))
                 .filter(|c| ctx.reaches(c, DESCENDANT, true, true))
+                .filter(|c| !ahead || c.at.location == Location::MonsterZone && !crate::staples::battle_takes(t, c))
+                .filter(|c| !few || c.at.location == Location::MonsterZone && c.known() && c.attack > ctx.my_best_attack())
                 .max_by_key(|c| ctx.threat(c))
                 .filter(|c| ctx.threat(c) >= 1500);
             let fodder = ctx
@@ -220,6 +243,9 @@ impl Strategy for Gravekeeper {
         Some(match (choice.kind, code) {
             // Visionary can use one Gravekeeper instead of two Tributes.
             (ChoiceKind::NormalSummon, VISIONARY) if ctx.monsters(ctx.me).iter().any(|c| Self::is_gravekeeper(&ctx, c)) => Some(2800.0),
+            // Spy Set before anything else when there is nothing to attack:
+            // he stands 2,000 or 2,500 DEF, and turned up he is two.
+            (ChoiceKind::SetMonster, SPY) if crate::trial::on("spy-first") && !Self::good_attack(t) => Some(2700.0),
             // Spy's Flip Summon is a second Gravekeeper.
             (ChoiceKind::SetMonster, SPY) => Some(2100.0),
             (ChoiceKind::SetMonster, GUARD) if !ctx.monsters(ctx.opp).is_empty() => Some(1700.0),

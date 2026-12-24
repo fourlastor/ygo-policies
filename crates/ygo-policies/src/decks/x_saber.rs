@@ -376,6 +376,10 @@ impl Strategy for XSaber {
         })
     }
 
+    fn brings_back(&self, ctx: &Ctx, code: u32, card: &CardView) -> Option<usize> {
+        (code == EMERGENCY_CALL && Self::is_x_saber(ctx, card)).then_some(2)
+    }
+
     fn special_summon(&self, t: &Turn, choice: &Choice) -> Option<bool> {
         let ctx = t.ctx;
         Some(match ctx.canonical(choice.code().unwrap_or(0)) {

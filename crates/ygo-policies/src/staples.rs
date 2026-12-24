@@ -297,7 +297,10 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
             let d = ctx.view_data(c);
             d.is_monster() && d.attribute & attributes::DARK != 0
         });
-    if dark_in_hand {
+    // The last card of the hand has nothing to lose with it: two cards are
+    // seen, and one of them stays when either is a DARK monster.
+    let last = ctx.hand().len() == 1;
+    if dark_in_hand || last {
         if let Some(i) = usable(t, ALLURE_OF_DARKNESS) {
             return t.pick(i);
         }
@@ -1189,6 +1192,24 @@ fn chain_response<S: Strategy + ?Sized>(s: &S, t: &Turn, index: usize) -> Option
             let weakest = mine.iter().map(|c| ctx.battle_stat(c)).min().unwrap_or(0);
             let dangerous: Vec<_> = attackers.iter().filter(|c| mine.is_empty() || c.attack > weakest).collect();
             let damage: i32 = if mine.is_empty() { dangerous.iter().map(|c| c.attack).sum() } else { 0 };
+            // It saves one battle, whichever: it waits for one that costs
+            // more than a card, and leaves a single attacker to the Traps
+            // that take it away.
+            if crate::trial::on("roar-waits") && !dangerous.is_empty() {
+                let mut falls: Vec<i32> = mine
+                    .iter()
+                    .filter(|c| attackers.iter().any(|a| a.attack > ctx.battle_stat(c)))
+                    .map(|c| agent::value(s, &ctx, None, Some(c)))
+                    .collect();
+                falls.sort_unstable_by(|a, b| b.cmp(a));
+                let lost: i32 = falls.iter().take(attackers.len()).sum();
+                let hurt = damage_to_come(&ctx, None);
+                let other = ctx.spell_traps(me).iter().any(|c| matches!(c.code.map(|k| ctx.canonical(k)), Some(DIMENSIONAL_PRISON | MIRROR_FORCE)));
+                let enough = hurt >= ctx.my_lp() || hurt >= 3000 || lost >= 3000 || !other && (lost >= 1500 || hurt >= 1500 && ctx.my_lp() <= 4000);
+                if !enough {
+                    return Some(Response::no());
+                }
+            }
             if !dangerous.is_empty() && (damage >= 1500 || !mine.is_empty()) {
                 Response::new(30.0)
             } else {

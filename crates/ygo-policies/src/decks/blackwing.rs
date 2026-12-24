@@ -234,7 +234,12 @@ impl Strategy for Blackwing {
                     ctx.view_data(c).race & races::WINGED_BEAST != 0 && value(self, &ctx, None, Some(c)) <= 1500
                 });
                 let pressure: i32 = targets.iter().take(2).map(|c| ctx.threat(c)).sum();
-                if targets.len() >= 2 && cheap && pressure >= 2500 {
+                // Before the battle it is for a monster none of ours beats:
+                // the rest can go on their turn, when it is worth more.
+                let wall = targets.iter().take(2).any(|c| c.at.location == Location::MonsterZone && ctx.threat(c) >= 1800 && !staples::battle_takes(t, c));
+                if crate::trial::on("icarus-waits") && !wall {
+                    // nothing: it waits
+                } else if targets.len() >= 2 && cheap && pressure >= 2500 {
                     let intent = targets.iter().take(2).map(|c| c.at).collect();
                     return t.pick_targeting(i, intent);
                 }
@@ -330,11 +335,23 @@ impl Strategy for Blackwing {
             }
         }
         let revive = code == BLIZZARD
+            && !ctx.valley()
             && ctx.graveyard(ctx.me).iter().any(|c| {
                 let d = ctx.view_data(c);
                 d.is_monster() && d.in_set(SET_BLACKWING) && d.level <= 4
             });
         let follow_up = data.in_set(SET_BLACKWING) && (ctx.in_hand(BORA) || ctx.in_hand(GALE));
+        // Blizzard with nobody to bring back is a body of 1,300 ATK now and a
+        // Synchro Monster later: it waits while anything else stands for us.
+        if code == BLIZZARD && !revive && !ctx.valley() {
+            let other = ctx.hand().iter().any(|c| {
+                let d = ctx.view_data(c);
+                d.is_monster() && !ctx.is(c, BLIZZARD) && !ctx.is(c, KALUT) && (d.level <= 4 || mine.is_empty() && !ctx.monsters(ctx.opp).is_empty())
+            });
+            if !mine.is_empty() || other {
+                return Some(None);
+            }
+        }
         let mut score = data.attack as f64;
         if code == KALUT {
             score -= 700.0; // worth more as the Damage Step trick
@@ -344,6 +361,12 @@ impl Strategy for Blackwing {
         }
         if code == SIROCCO {
             score += 300.0;
+            // He comes without a Tribute only while we have no monster and
+            // they do; Blizzard can bring one back in any other turn.
+            let strongest = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).max();
+            if strongest.map_or(false, |s| data.attack > s) {
+                score += 600.0;
+            }
         }
         if follow_up {
             score += 300.0;
@@ -369,6 +392,10 @@ impl Strategy for Blackwing {
     }
 
     fn flips_for_synchro(&self) -> bool {
+        true
+    }
+
+    fn duality_by_need(&self) -> bool {
         true
     }
 
@@ -537,7 +564,8 @@ impl Strategy for Blackwing {
                     }
                 }
                 let pressure: i32 = targets.iter().take(2).map(|c| ctx.threat(c)).sum();
-                if ctx.my_turn() && ctx.main1() && pressure >= 3000 {
+                let wall = targets.iter().take(2).any(|c| c.at.location == Location::MonsterZone && ctx.threat(c) >= 1800 && !staples::battle_takes(t, c));
+                if ctx.my_turn() && ctx.main1() && pressure >= 3000 && (wall || !crate::trial::on("icarus-waits")) {
                     Response::targeting(40.0, targets.iter().take(2).map(|c| c.at).collect())
                 } else {
                     Response::no()

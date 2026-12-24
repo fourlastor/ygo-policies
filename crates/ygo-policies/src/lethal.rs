@@ -3,10 +3,10 @@
 //!
 //! Nothing is kept for later when it does, and nothing else is done first.
 
-use crate::agent::{Outcome, Strategy, Turn};
+use crate::agent::{value, Outcome, Strategy, Turn};
 use crate::ctx::Ctx;
 use crate::model::{CardRef, CardView, ChoiceKind, Location, Position};
-use crate::staples::{COMPULSORY_EVACUATION_DEVICE, RAIGEKI_BREAK, SMASHING_GROUND};
+use crate::staples::{CALL_OF_THE_HAUNTED, COMPULSORY_EVACUATION_DEVICE, MONSTER_REBORN, PREMATURE_BURIAL, RAIGEKI_BREAK, SMASHING_GROUND};
 use crate::tactics::default_outcome;
 
 /// An attacker and the monster it strikes, or the player (`None`).
@@ -91,9 +91,13 @@ pub fn attackers(ctx: &Ctx) -> Vec<CardView> {
 pub fn idle<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
     let ctx = t.ctx;
     let enter = t.find(ChoiceKind::EnterBattle, None, None)?;
-    // On an open field the shared rule goes to battle by itself.
-    if !ctx.main1() || ctx.monsters(ctx.opp).is_empty() {
+    if !ctx.main1() {
         return None;
+    }
+    // On an open field the shared rule goes to battle by itself.
+    if ctx.monsters(ctx.opp).is_empty() {
+        let ours = attackers(&ctx);
+        return if crate::trial::on("lethal-more") && blows(&ctx, &ours, &[]).is_none() { together(s, t, &ours) } else { None };
     }
     // With a monster unseen the win is a hope: the turn is played as ever.
     let sure = |gone: &[CardRef]| ctx.monsters(ctx.opp).iter().all(|c| gone.contains(&c.at) || !unseen(c));
@@ -143,7 +147,116 @@ pub fn idle<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
             return t.pick(i);
         }
     }
-    None
+    if crate::trial::on("lethal-more") { together(s, t, &ours) } else { None }
+}
+
+/// What one more answer adds to this turn's battle.
+struct Help {
+    index: usize,
+    aimed: Vec<CardRef>,
+    /// Attackers more, and a monster of theirs less.
+    brings: Vec<CardView>,
+    takes: Option<CardRef>,
+    /// The order they are played in: bodies that come by themselves, the
+    /// revived, the Normal Summon, a removal.
+    step: u8,
+    price: i32,
+}
+
+/// The first step of a turn that wins with two or three cards together: the
+/// win is worth every one of them.  The cheapest that does it is played.
+fn together<S: Strategy + ?Sized>(s: &S, t: &mut Turn, ours: &[CardView]) -> Option<usize> {
+    let ctx = t.ctx;
+    let theirs = ctx.monsters(ctx.opp);
+    let free = ctx.free_monster_zones(ctx.me);
+    let stands = |card: &CardView, slot: usize| {
+        let data = ctx.view_data(card);
+        let at = CardRef { controller: ctx.me, location: Location::MonsterZone, sequence: 100 + slot as u32 };
+        CardView { at, position: Position::FACE_UP_ATTACK, attack: data.attack, defense: data.defense, ..card.clone() }
+    };
+    let mut helps: Vec<Help> = Vec::new();
+    for (index, c) in t.choices().filter(|(i, _)| t.fresh(*i)) {
+        let Some(code) = c.code().map(|k| ctx.canonical(k)) else { continue };
+        let slot = 4 * index;
+        match c.kind {
+            ChoiceKind::NormalSummon if ctx.data(code).tributes() == 0 => {
+                if let Some(card) = t.view(c) {
+                    helps.push(Help { index, aimed: Vec::new(), brings: vec![stands(card, slot)], takes: None, step: 2, price: 100 });
+                }
+            }
+            ChoiceKind::SpecialSummon if c.at().map_or(false, |at| at.location != Location::Extra) && s.special_summon(t, c) != Some(false) => {
+                if let Some(card) = t.view(c) {
+                    helps.push(Help { index, aimed: Vec::new(), brings: vec![stands(card, slot)], takes: None, step: 0, price: 300 });
+                }
+            }
+            ChoiceKind::Activate if s.allow_staple(t, code) && !ctx.wasted(code) => {
+                let price = value(s, &ctx, Some(code), None);
+                if matches!(code, SMASHING_GROUND | COMPULSORY_EVACUATION_DEVICE | RAIGEKI_BREAK) {
+                    let highest = theirs.iter().filter(|c| c.position.face_up).map(|c| c.defense).max();
+                    for card in theirs.iter().filter(|c| ctx.reaches(c, code, code != SMASHING_GROUND, code != COMPULSORY_EVACUATION_DEVICE)) {
+                        if code != SMASHING_GROUND || card.position.face_up && Some(card.defense) == highest {
+                            helps.push(Help { index, aimed: vec![card.at], brings: Vec::new(), takes: Some(card.at), step: 3, price });
+                        }
+                    }
+                } else if !ctx.valley() {
+                    // The best it brings back; and the next, should another
+                    // card bring that one.
+                    let count = |card: &CardView| match code {
+                        MONSTER_REBORN => ctx.view_data(card).is_monster().then_some(1),
+                        CALL_OF_THE_HAUNTED | PREMATURE_BURIAL => (ctx.view_data(card).is_monster() && card.at.controller == ctx.me).then_some(1),
+                        _ => s.brings_back(&ctx, code, card),
+                    };
+                    let mut dead: Vec<(usize, &CardView)> = ctx.graveyard(ctx.me).into_iter().chain(ctx.graveyard(ctx.opp)).filter_map(|c| count(c).map(|n| (n, c))).collect();
+                    dead.sort_by_key(|(_, c)| std::cmp::Reverse(ctx.view_data(c).attack));
+                    let Some(&(many, _)) = dead.first() else { continue };
+                    for first in 0..if many == 1 { 2 } else { 1 } {
+                        let of: Vec<&CardView> = dead.iter().skip(first).take(many).map(|(_, c)| *c).collect();
+                        if of.len() == many {
+                            helps.push(Help { index, aimed: of.iter().map(|c| c.at).collect(), brings: of.iter().enumerate().map(|(k, c)| stands(c, slot + k)).collect(), takes: None, step: 1, price });
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    helps.truncate(14);
+    let wins = |of: &[&Help]| {
+        let apart = of.iter().enumerate().all(|(k, a)| of[..k].iter().all(|b| {
+            a.index != b.index && !(a.step == 2 && b.step == 2) && a.aimed.iter().all(|x| !b.aimed.contains(x))
+                // One card of the hand is one body.
+                && !(a.step != 1 && b.step != 1 && a.takes.is_none() && b.takes.is_none() && t.choice(a.index).at() == t.choice(b.index).at())
+        }));
+        if !apart || of.iter().map(|h| h.brings.len()).sum::<usize>() > free {
+            return false;
+        }
+        let gone: Vec<CardRef> = of.iter().filter_map(|h| h.takes).collect();
+        let with: Vec<CardView> = ours.iter().chain(of.iter().flat_map(|h| h.brings.iter())).cloned().collect();
+        theirs.iter().all(|c| gone.contains(&c.at) || !unseen(c)) && blows(&ctx, &with, &gone).is_some()
+    };
+    let n = helps.len();
+    let mut best: Option<(i32, usize)> = None;
+    let mut consider = |of: &[usize]| {
+        let set: Vec<&Help> = of.iter().map(|k| &helps[*k]).collect();
+        let price: i32 = set.iter().map(|h| h.price).sum();
+        if best.map_or(true, |(least, _)| price < least) && wins(&set) {
+            let first = *of.iter().min_by_key(|k| helps[**k].step).unwrap();
+            best = Some((price, first));
+        }
+    };
+    for a in 0..n {
+        consider(&[a]);
+        for b in a + 1..n {
+            consider(&[a, b]);
+            for c in b + 1..n {
+                consider(&[a, b, c]);
+            }
+        }
+    }
+    let (_, first) = best?;
+    let (index, aimed) = (helps[first].index, helps[first].aimed.clone());
+    t.memory.winning = ctx.obs.turn;
+    t.pick_targeting(index, aimed)
 }
 
 /// The next attack of a battle that ends the duel.

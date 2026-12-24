@@ -112,6 +112,8 @@ pub struct Memory {
     pub fusion_selection: Option<FusionSelection>,
     picks: HashMap<(ChoiceKind, Option<u32>, Option<CardRef>), u32>,
     turn: u32,
+    /// The turn in which our Summons are for the battle that ends the duel.
+    pub winning: u32,
     /// Board signature when we last responded in a chain, for engines that do
     /// not expose the chain: an unchanged board means it is still building.
     chain_mark: Option<u64>,
@@ -371,6 +373,11 @@ pub trait Strategy: Send {
     /// a counter for one, a removal, a Synchro?
     fn brings(&self, ctx: &Ctx, code: u32) -> bool {
         false
+    }
+    /// How many monsters this card of ours brings back from a Graveyard, when
+    /// `card` can be one of them.
+    fn brings_back(&self, ctx: &Ctx, code: u32, card: &CardView) -> Option<usize> {
+        None
     }
     /// Bodies wait in the hand: none for free on the first turn, no third
     /// beside two that win as fast ([`tactics::enough`]), and no Dark Hole
@@ -849,7 +856,9 @@ fn yes_no<S: Strategy>(s: &S, t: &mut Turn) -> Option<usize> {
 fn position<S: Strategy>(s: &S, t: &Turn) -> Option<usize> {
     let code = t.decision.subject.unwrap_or(0);
     let ctx = t.ctx;
-    let preferred = s.position(t, code).unwrap_or_else(|| {
+    // It comes for the attack that ends the duel.
+    let winning = (t.memory.winning == ctx.obs.turn && ctx.my_turn() && ctx.main1()).then_some(Position::FACE_UP_ATTACK);
+    let preferred = winning.or_else(|| s.position(t, code)).unwrap_or_else(|| {
         let data = ctx.data(code);
         // A small monster in Attack Position does little this turn, and lets
         // their attackers through next turn: it stands in Defense Position

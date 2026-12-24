@@ -234,16 +234,24 @@ impl Strategy for SixSamurai {
                 }
             }
         }
+        // Before the battle a Samurai's effect is for the monster none of ours
+        // beats: he would give up an attack, or a comrade, for what falls to
+        // an attack as well.
+        let ahead = crate::trial::on("samurai-fight") && ctx.main1() && t.has(ChoiceKind::EnterBattle);
+        let stands = |target: &&CardView| !ahead || target.at.location == Location::MonsterZone && !crate::staples::battle_takes(t, target);
+        // After it one who has fought pays, beside two others or for Shinai's
+        // sake, who brings another back.
+        let few = crate::trial::on("samurai-fight") && !ahead && Self::samurai_up(&ctx) < 3 && !ctx.face_up_on_field(ctx.me, SHINAI);
         // Removal paid with a spare Samurai.
-        if let Some(target) = Self::removal_target(&ctx, false) {
+        if let Some(target) = Self::removal_target(&ctx, false).filter(stands).filter(|c| !few || c.attack > ctx.my_best_attack()) {
             if self.spare(&ctx, MIZUHO).map_or(false, |v| v < ctx.threat(target) + 300) {
                 if let Some(i) = t.activate_from(MIZUHO, Location::MonsterZone) {
                     return t.pick_targeting(i, vec![target.at]);
                 }
             }
         }
-        if let Some(target) = Self::removal_target(&ctx, true) {
-            if self.spare(&ctx, HAND_OF_THE_SIX).map_or(false, |v| v < ctx.threat(target) + 300) {
+        if let Some(target) = Self::removal_target(&ctx, true).filter(stands) {
+            if !(few && target.attack <= ctx.my_best_attack()) && self.spare(&ctx, HAND_OF_THE_SIX).map_or(false, |v| v < ctx.threat(target) + 300) {
                 if let Some(i) = t.activate_from(HAND_OF_THE_SIX, Location::MonsterZone) {
                     return t.pick_targeting(i, vec![target.at]);
                 }
@@ -258,6 +266,18 @@ impl Strategy for SixSamurai {
                 if let Some(i) = t.activate_from(ENISHI, Location::MonsterZone) {
                     return t.pick_targeting(i, vec![target.at]);
                 }
+            }
+        }
+        // Return of the Six Samurai is an attack more, when it meets an open
+        // field or a monster it beats: he is gone in the End Phase, but so is
+        // what he took, and as a wall he would stand one turn as well.
+        if crate::trial::on("return-attacks") && ctx.main1() && t.has(ChoiceKind::EnterBattle) && !ctx.valley()
+            && ctx.attack_locks().is_empty() && ctx.free_monster_zones(ctx.me) > 0 {
+            let fighter = ctx.graveyard(ctx.me).into_iter().filter(|c| Self::is_samurai(&ctx, c)).max_by_key(|c| ctx.view_data(c).attack);
+            let theirs = ctx.monsters(ctx.opp);
+            let prey = |attack: i32| theirs.is_empty() || theirs.iter().any(|c| c.known() && ctx.battle_stat(c) < attack && !crate::staples::battle_takes(t, c));
+            if let Some(fighter) = fighter.filter(|c| ctx.view_data(c).attack >= 1500 && prey(ctx.view_data(c).attack)) {
+                if let Some(i) = t.activate(RETURN_OF_THE_SIX) { return t.pick_targeting(i, vec![fighter.at]); }
             }
         }
         // Cunning: a spent Samurai for a better one in either Graveyard.
@@ -286,6 +306,15 @@ impl Strategy for SixSamurai {
             }
         }
         None
+    }
+
+    fn brings_back(&self, ctx: &Ctx, code: u32, card: &CardView) -> Option<usize> {
+        let many = match code {
+            RETURN_OF_THE_SIX => 1,
+            DOUBLE_EDGED_SWORD => 2,
+            _ => return None,
+        };
+        (card.at.controller == ctx.me && Self::is_samurai(ctx, card)).then_some(many)
     }
 
     fn main_phase_late(&mut self, t: &mut Turn) -> Option<usize> {
@@ -424,6 +453,22 @@ impl Strategy for SixSamurai {
             ENISHI => match incoming {
                 Some((attacker, target)) if attacker.position.face_up && ctx.attack_hurts(attacker, target) => {
                     Response::targeting(60.0, vec![attacker.at])
+                }
+                // In each of their turns he may send one home: a monster of
+                // the Extra Deck is gone for good, another has cost them the
+                // Normal Summon.
+                _ if crate::trial::on("enishi-bounces") && !ctx.my_turn() => {
+                    let extra = |c: &CardView| ctx.view_data(c).is(crate::cards::types::SYNCHRO) || ctx.view_data(c).is(crate::cards::types::FUSION);
+                    let last = ctx.phase() == Some(crate::model::Phase::End);
+                    let sent = ctx
+                        .monsters(ctx.opp)
+                        .into_iter()
+                        .filter(|c| c.position.face_up && c.known() && (last || extra(c)) && ctx.reaches(c, ENISHI, true, false))
+                        .max_by_key(|c| (extra(c), ctx.threat(c)));
+                    match sent {
+                        Some(c) => Response::targeting(58.0, vec![c.at]),
+                        None => Response::no(),
+                    }
                 }
                 _ => Response::no(),
             },

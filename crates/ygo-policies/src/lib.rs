@@ -1662,6 +1662,73 @@ mod tests {
         assert_eq!(crate::registry::create("blackwing", db).unwrap().choose(&obs, &idle), 1);
     }
 
+    /// Sirocco comes without a Tribute while only they have a monster;
+    /// Blizzard waits for a Blackwing to bring back.
+    #[test]
+    fn blackwing_keeps_blizzard_for_a_later_turn() {
+        const BLIZZARD: u32 = 22835145;
+        const SIROCCO: u32 = 75498415;
+        const SHURA: u32 = 58820853;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(BLIZZARD, 2, 1300, 0, 0x33), creature(SIROCCO, 5, 2000, 900, 0x33), creature(SHURA, 4, 1800, 1200, 0x33), creature(1, 4, 1700, 600, 0)].into_iter().collect(),
+        ));
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![
+            card(0, Location::Hand, 0, BLIZZARD, false),
+            card(0, Location::Hand, 1, SIROCCO, false),
+            card(0, Location::Graveyard, 0, SHURA, true),
+            monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 1700, 600),
+        ];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, BLIZZARD, 0), from_hand(ChoiceKind::NormalSummon, SIROCCO, 1), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("blackwing", db.clone()).unwrap().choose(&obs, &idle), 1);
+        // With Shura standing and nobody in the Graveyard Blizzard is only a body.
+        obs.cards = vec![card(0, Location::Hand, 0, BLIZZARD, false), monster(0, 0, Some(SHURA), Position::FACE_UP_ATTACK, 1800, 1200), monster(1, 0, None, Position::FACE_DOWN_DEFENSE, 0, 0)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, BLIZZARD, 0), from_hand(ChoiceKind::SetMonster, BLIZZARD, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("blackwing", db).unwrap().choose(&obs, &idle), 2);
+    }
+
+    /// Bestiari stands: any Beast of the hand is the other half of Gyzarus.
+    /// With their field open the smallest Beast attacks, and tags out.
+    #[test]
+    fn gladiator_summons_the_other_half_and_the_small_ones_that_attack() {
+        const BESTIARI: u32 = 41470137;
+        const HOPLOMUS: u32 = 4253484;
+        const SECUTOR: u32 = 77642288;
+        const AIRBELLUM: u32 = 90508760;
+        const GYZARUS: u32 = 48156348;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(BESTIARI, 4, 1500, 800, 0x1019), creature(HOPLOMUS, 4, 700, 2100, 0x1019), creature(SECUTOR, 4, 400, 300, 0x1019), creature(AIRBELLUM, 3, 1600, 200, 0), creature(GYZARUS, 6, 2400, 1500, 0x1019)].into_iter().collect(),
+        ));
+        let mut obs = observation();
+        obs.turn = 4;
+        obs.cards = vec![
+            monster(0, 0, Some(BESTIARI), Position::FACE_UP_ATTACK, 1500, 800),
+            card(0, Location::Hand, 0, AIRBELLUM, false),
+            card(0, Location::Hand, 1, HOPLOMUS, false),
+            card(0, Location::Extra, 0, GYZARUS, false),
+            CardView { code: None, ..card(1, Location::SpellTrapZone, 0, 0, false) },
+        ];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, AIRBELLUM, 0), from_hand(ChoiceKind::NormalSummon, HOPLOMUS, 1), from_hand(ChoiceKind::SetMonster, HOPLOMUS, 1), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("gladiator", db.clone()).unwrap().choose(&obs, &idle), 1);
+        obs.cards = vec![card(0, Location::Hand, 0, SECUTOR, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, SECUTOR, 0), from_hand(ChoiceKind::SetMonster, SECUTOR, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("gladiator", db).unwrap().choose(&obs, &idle), 0);
+    }
+
+    /// The last card of the hand is Allure of Darkness: it is played.
+    #[test]
+    fn allure_of_darkness_is_played_as_the_last_card() {
+        use crate::cards::types;
+        use crate::staples::ALLURE_OF_DARKNESS;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([printed(ALLURE_OF_DARKNESS, types::SPELL, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 9;
+        obs.cards = vec![card(0, Location::Hand, 0, ALLURE_OF_DARKNESS, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(ALLURE_OF_DARKNESS, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("blackwing", db).unwrap().choose(&obs, &idle), 0);
+    }
+
     /// Kageki brings a Samurai from the hand, and Grandmaster comes beside
     /// the two of them.
     #[test]
