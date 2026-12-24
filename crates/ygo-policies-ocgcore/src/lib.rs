@@ -77,6 +77,9 @@ pub struct Seat {
     db: Arc<dyn CardDatabase>,
     projection: Projection,
     selection_hint: u64,
+    /// The policy is shown what the seat keeps of the other player's cards
+    /// rather than what it is shown now ([`Seat::keeping`]).
+    keeps: bool,
     answered: Option<Answered>,
     /// Our response was the last thing the engine received: a `MSG_RETRY`
     /// now rejects it (and not the other player's).
@@ -106,10 +109,19 @@ impl Seat {
     /// from `MSG_START`.
     pub fn new(policy: Box<dyn Policy>, db: Arc<dyn CardDatabase>, seat: Option<u8>) -> Self {
         Seat {
-            policy, db, projection: Projection::new(seat), selection_hint: 0,
+            policy, db, projection: Projection::new(seat), selection_hint: 0, keeps: false,
             answered: None, awaiting: false, response_overrides: false, before_choice: None,
             pending_sequential: None, selection_alternatives: Vec::new(),
         }
+    }
+
+    /// Show the policy what the seat keeps of the other player's cards, those
+    /// it was shown and can still tell apart
+    /// ([`Projection::observation_kept`]): a network's seat, trained on that
+    /// view, and no pilot's.
+    pub fn keeping(mut self) -> Self {
+        self.keeps = true;
+        self
     }
 
     /// Copy this seat independently, including the pending answer and RNG.
@@ -120,6 +132,7 @@ impl Seat {
             db: self.db.clone(),
             projection: self.projection.clone(),
             selection_hint: self.selection_hint,
+            keeps: self.keeps,
             answered: self.answered.clone(),
             awaiting: self.awaiting,
             response_overrides: self.response_overrides,
@@ -286,7 +299,16 @@ impl Seat {
 
     /// What the seat currently sees.
     pub fn observation(&self) -> Option<Observation> {
-        self.projection.seat.map(|me| self.projection.observation(me, &*self.db))
+        self.projection.seat.map(|me| self.seen(me))
+    }
+
+    /// What `me` is shown: as every seat is, or what it keeps ([`Seat::keeping`]).
+    fn seen(&self, me: u8) -> Observation {
+        if self.keeps {
+            self.projection.observation_kept(me, &*self.db)
+        } else {
+            self.projection.observation(me, &*self.db)
+        }
     }
 
     pub fn last_answer(&self) -> Option<&Answered> {
@@ -330,7 +352,7 @@ impl Seat {
         if parsed.responder() != Some(me) {
             return Ok(None);
         }
-        let observation = self.projection.observation(me, &*self.db);
+        let observation = self.seen(me);
         let hint = std::mem::take(&mut self.selection_hint);
         let Some(prompt) = decision::prompt(&parsed, &observation, hint, &*self.db)? else { return Ok(None) };
         self.before_choice = if self.response_overrides { self.policy.fork() } else { None };

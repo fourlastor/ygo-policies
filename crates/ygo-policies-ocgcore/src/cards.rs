@@ -42,6 +42,15 @@ impl SqliteCards {
         }
         Ok(SqliteCards { cards })
     }
+
+    /// The cards of another database beside these, those not here already:
+    /// a card here is never replaced.
+    pub fn add(&mut self, path: impl AsRef<Path>) -> rusqlite::Result<()> {
+        for (code, card) in Self::open(path)?.cards {
+            self.cards.entry(code).or_insert(card);
+        }
+        Ok(())
+    }
 }
 
 impl CardDatabase for SqliteCards {

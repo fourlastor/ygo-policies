@@ -123,6 +123,16 @@ pub enum Message {
     DamageStepEnd,
     TossCoin { player: u8, results: Vec<ygo_policies::model::Coin> },
     CardHint { loc: Loc, kind: u8, description: u64 },
+    /// A card is equipped to another.
+    Equip { card: Loc, target: Loc },
+    /// A card's effect holds to another while both stay (Fiendish Chain and
+    /// its monster), and the end of that where the engine says it: it says
+    /// nothing where either leaves.
+    CardTarget { card: Loc, target: Loc },
+    CancelTarget { card: Loc, target: Loc },
+    TossDice { player: u8, results: Vec<u8> },
+    /// Words shown on a player while an effect is on them (`PHINT_*`).
+    PlayerHint { player: u8, kind: u8, description: u64 },
     Other(u8),
 }
 
@@ -449,6 +459,15 @@ pub fn parse(message: &[u8]) -> Result<Message> {
             TossCoin { player, results }
         }
         msg::CARD_HINT => CardHint { loc: r.loc()?, kind: r.u8()?, description: r.u64()? },
+        msg::EQUIP => Equip { card: r.loc()?, target: r.loc()? },
+        msg::CARD_TARGET => CardTarget { card: r.loc()?, target: r.loc()? },
+        msg::CANCEL_TARGET => CancelTarget { card: r.loc()?, target: r.loc()? },
+        msg::TOSS_DICE => {
+            let player = r.u8()?;
+            let count = r.u8()?;
+            TossDice { player, results: (0..count).map(|_| r.u8()).collect::<Result<_>>()? }
+        }
+        msg::PLAYER_HINT => PlayerHint { player: r.u8()?, kind: r.u8()?, description: r.u64()? },
         other => Other(other),
     })
 }
@@ -563,6 +582,24 @@ mod typed_query_tests {
         assert!(updates > 2_000, "fixture coverage: {updates}");
         assert!(cards > 5_000, "fixture coverage: {cards}");
         assert!(positive_counters > 0);
+    }
+
+    #[test]
+    fn what_is_attached_rolled_or_said_of_a_player_is_read() {
+        use crate::wire::{location, player_hint, position, Loc, Writer};
+        let trap = Loc { controller: 0, location: location::SZONE, sequence: 2, position: position::FACEUP_ATTACK };
+        let monster = Loc { controller: 1, location: location::MZONE, sequence: 3, position: position::FACEUP_DEFENSE };
+        let pair = |id: u8| parse(&Writer::default().u8(id).loc(trap).loc(monster).0).unwrap();
+        assert_eq!(pair(msg::EQUIP), Message::Equip { card: trap, target: monster });
+        assert_eq!(pair(msg::CARD_TARGET), Message::CardTarget { card: trap, target: monster });
+        assert_eq!(pair(msg::CANCEL_TARGET), Message::CancelTarget { card: trap, target: monster });
+        let dice = Writer::default().u8(msg::TOSS_DICE).u8(1).u8(2).u8(6).u8(3).0;
+        assert_eq!(parse(&dice).unwrap(), Message::TossDice { player: 1, results: vec![6, 3] });
+        let words = Writer::default().u8(msg::PLAYER_HINT).u8(1).u8(player_hint::DESC_ADD).u64(98645731 << 20).0;
+        assert_eq!(parse(&words).unwrap(), Message::PlayerHint { player: 1, kind: 6, description: 98645731 << 20 });
+        for whole in [dice, words] {
+            assert!(parse(&whole[..whole.len() - 1]).is_err());
+        }
     }
 
     #[test]

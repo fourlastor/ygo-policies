@@ -172,12 +172,37 @@ pub mod query {
     /// forwards `MSG_UPDATE_DATA` (the fields the projection uses).
     pub const RECOMMENDED: u32 =
         CODE | POSITION | LEVEL | RANK | ATTACK | DEFENSE | COUNTERS | STATUS | IS_PUBLIC;
+
+    /// [`RECOMMENDED`] and what a card is now, where an effect made it
+    /// something else than is printed on it: its type, attribute and race.
+    /// EDOPro's server sends them; no pilot reads them.
+    pub const CURRENT: u32 = RECOMMENDED | TYPE | ATTRIBUTE | RACE;
 }
 
 /// Bits of a card's `QUERY_STATUS`.
 pub mod status {
     /// Its effects are negated.
     pub const DISABLED: u32 = 0x1;
+}
+
+/// What a `MSG_CARD_HINT` says of its card (`CHINT_*`).
+pub mod card_hint {
+    /// The turns counted on it.
+    pub const TURN: u8 = 1;
+    /// A card, a race, an attribute or a number named for it.
+    pub const CARD: u8 = 2;
+    pub const RACE: u8 = 3;
+    pub const ATTRIBUTE: u8 = 4;
+    pub const NUMBER: u8 = 5;
+    /// Words shown on it: a string of a card, or one of the engine's own.
+    pub const DESC_ADD: u8 = 6;
+    pub const DESC_REMOVE: u8 = 7;
+}
+
+/// What a `MSG_PLAYER_HINT` says of its player (`PHINT_*`).
+pub mod player_hint {
+    pub const DESC_ADD: u8 = 6;
+    pub const DESC_REMOVE: u8 = 7;
 }
 
 pub mod hint {

@@ -4,7 +4,10 @@
 //! [`crate::redact`], so it can only ever learn what the seat could see: a
 //! code is remembered once it was public (a monster that was face-up and got
 //! bounced to the hand is still known), and forgotten when the engine hides
-//! it again (a shuffled hand).
+//! it again (a shuffled hand).  What a player keeps there all the same, the
+//! cards it knew in a hand now shuffled ([`Side::kept`]) and which cards were
+//! shuffled among face-down ones ([`Card::lost`]), is kept apart, for the one
+//! view that shows it ([`Projection::observation_kept`]).
 //!
 //! Cards are addressed like OCGCore addresses them: controller, location,
 //! sequence.  Piles (hand, Graveyard, banished, Extra Deck) close ranks when a
@@ -36,6 +39,32 @@ pub struct Card {
     pub battles: u32,
     pub materials: Vec<Card>,
     pub coin_effect: Option<CoinEffect>,
+    /// Shuffled among face-down cards since its identity was last told: the
+    /// engine's message says where each card went, a player is shown only
+    /// that they were shuffled.  [`Projection::observation_kept`] shows no
+    /// identity of it until one is told again; the other views are as they
+    /// were.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub lost: bool,
+    /// Which card of the projection's it is, whether or not its identity is
+    /// known: kept as the card moves from place to place and is turned, so
+    /// that what was said of a card is found again where it lies now.  A
+    /// card that comes from a Deck is a new one, and so is each card of a
+    /// hand, an Extra Deck or a group of Set cards once shuffled, which no
+    /// player tells from the others by what they saw.  The numbers follow
+    /// from the messages alone: two projections fed one duel's messages,
+    /// redacted for one seat or not at all, give them alike.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub id: u32,
+    /// What it is now, where an effect made it something else than is
+    /// printed on it, when the front end forwards them
+    /// ([`crate::wire::query::CURRENT`]).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub kind: Option<u32>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub attribute: Option<u32>,
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub race: Option<u64>,
 }
 
 impl Card {
@@ -43,13 +72,23 @@ impl Card {
         Card { code: (code != 0).then_some(code), position, ..Card::default() }
     }
 
-    fn face_up(&self) -> bool {
+    /// Its identity as a player keeps it: known, and not lost in a shuffle.
+    pub fn told(&self) -> Option<u32> {
+        self.code.filter(|_| !self.lost)
+    }
+
+    fn tell(&mut self, code: u32) {
+        self.code = Some(code);
+        self.lost = false;
+    }
+
+    pub fn face_up(&self) -> bool {
         self.position & position::FACEUP != 0
     }
 
     fn refresh(&mut self, query: &Query) {
         if let Some(code) = query.code.filter(|c| *c != 0) {
-            self.code = Some(code);
+            self.tell(code);
         }
         if let Some(position) = query.position {
             self.position = position;
@@ -72,6 +111,15 @@ impl Card {
         if let Some(disabled) = query.disabled {
             self.negated = disabled;
         }
+        if query.kind.is_some() {
+            self.kind = query.kind;
+        }
+        if query.attribute.is_some() {
+            self.attribute = query.attribute;
+        }
+        if query.race.is_some() {
+            self.race = query.race;
+        }
     }
 }
 
@@ -85,6 +133,38 @@ pub struct Side {
     pub grave: Vec<Card>,
     pub banished: Vec<Card>,
     pub extra: Vec<Card>,
+    /// The codes of cards known to be in the hand whose places in it are
+    /// not: those known there when the hand was shuffled, less any seen to
+    /// leave it or told again in it, and all of them dropped once a card of
+    /// an unknown place leaves it unseen, which may have been any of them.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub kept: Vec<u32>,
+}
+
+impl Side {
+    /// The hand's cards whose identities are not known at their places.
+    fn unknown(&self) -> usize {
+        self.hand.iter().filter(|card| card.told().is_none()).count()
+    }
+
+    /// Drops [`Side::kept`] where it holds more cards than the hand has
+    /// unknown ones: the hand was not followed.
+    fn settle(&mut self) {
+        if self.kept.len() > self.unknown() {
+            self.kept.clear();
+        }
+    }
+
+    fn keep_off(&mut self, code: u32) {
+        if let Some(index) = self.kept.iter().position(|kept| *kept == code) {
+            self.kept.swap_remove(index);
+        }
+    }
+
+    /// The places of the hand whose identities are unknown, the first 64.
+    fn unknown_places(&self) -> u64 {
+        self.hand.iter().take(64).enumerate().filter(|(_, card)| card.told().is_none()).fold(0, |mask, (at, _)| mask | 1 << at)
+    }
 }
 
 impl Side {
@@ -143,6 +223,9 @@ pub struct Projection {
     pub attackable: Option<Vec<Loc>>,
     pub coin_toss: Option<CoinToss>,
     resolving: Option<usize>,
+    /// The cards numbered so far ([`Card::id`]).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    numbered: u32,
 }
 
 impl Projection {
@@ -150,19 +233,52 @@ impl Projection {
         Projection { seat, life_points: [8000, 8000], ..Projection::default() }
     }
 
+    /// The card at a place of the table: in a hand, a pile or a zone.
+    pub fn card(&self, controller: u8, at: Location, sequence: u32) -> Option<&Card> {
+        let (side, sequence) = (self.sides.get(controller as usize)?, sequence as usize);
+        match at {
+            Location::Hand => side.hand.get(sequence),
+            Location::Graveyard => side.grave.get(sequence),
+            Location::Banished => side.banished.get(sequence),
+            Location::Extra => side.extra.get(sequence),
+            Location::MonsterZone => side.monsters.get(sequence)?.as_ref(),
+            Location::SpellTrapZone => side.spells.get(sequence)?.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// The last number given to a card ([`Card::id`]): they count from 1.
+    pub fn numbered(&self) -> u32 {
+        self.numbered
+    }
+
+    /// Numbers `card` where it is new ([`Card::id`]).
+    fn number(&mut self, card: &mut Card) {
+        if card.id == 0 {
+            self.numbered += 1;
+            card.id = self.numbered;
+        }
+    }
+
+    /// The monster the card at `at`, under one, lies under, where the
+    /// monster lies: a monster takes the cards under it while it is still in
+    /// the Extra Deck, and has left the field when they leave after it.
+    fn host(&mut self, at: Loc) -> Option<&mut Card> {
+        self.card_mut(at.controller, at.location & !location::OVERLAY, at.sequence)
+    }
+
     fn take(&mut self, at: Loc) -> Card {
+        if at.location & location::OVERLAY != 0 {
+            return match self.host(at) {
+                Some(host) if (at.position as usize) < host.materials.len() => host.materials.remove(at.position as usize),
+                _ => Card::default(),
+            };
+        }
         let Some(side) = self.sides.get_mut(at.controller as usize) else { return Card::default() };
         match at.location {
             location::DECK => {
                 side.deck = side.deck.saturating_sub(1);
                 Card::default()
-            }
-            l if l & location::OVERLAY != 0 => {
-                let host = side.monsters.get_mut(at.sequence as usize).and_then(Option::as_mut);
-                match host {
-                    Some(host) if (at.position as usize) < host.materials.len() => host.materials.remove(at.position as usize),
-                    _ => Card::default(),
-                }
             }
             l => {
                 if let Some(pile) = side.pile(l) {
@@ -182,15 +298,16 @@ impl Projection {
     }
 
     fn put(&mut self, at: Loc, card: Card) {
+        if at.location & location::OVERLAY != 0 {
+            if let Some(host) = self.host(at) {
+                let index = (at.position as usize).min(host.materials.len());
+                host.materials.insert(index, card);
+            }
+            return;
+        }
         let Some(side) = self.sides.get_mut(at.controller as usize) else { return };
         match at.location {
             location::DECK => side.deck += 1,
-            l if l & location::OVERLAY != 0 => {
-                if let Some(Some(host)) = side.monsters.get_mut(at.sequence as usize) {
-                    let index = (at.position as usize).min(host.materials.len());
-                    host.materials.insert(index, card);
-                }
-            }
             l => {
                 if let Some(pile) = side.pile(l) {
                     let index = (at.sequence as usize).min(pile.len());
@@ -215,20 +332,44 @@ impl Projection {
             return;
         }
         if let Some(card) = self.card_mut(at.controller, at.location, at.sequence) {
-            card.code = Some(code);
+            card.tell(code);
+        }
+    }
+
+    /// What a card leaving a hand from `at` tells of the cards kept there
+    /// ([`Side::kept`]): one of an unknown place shown as it leaves takes its
+    /// own identity off them, one that leaves unseen drops them.
+    fn left_hand(&mut self, at: Loc, code: u32) {
+        let Some(side) = self.sides.get_mut(at.controller as usize) else { return };
+        if side.kept.is_empty() || side.hand.get(at.sequence as usize).and_then(Card::told).is_some() {
+            return;
+        }
+        if code == 0 {
+            side.kept.clear();
+        } else {
+            side.keep_off(code);
         }
     }
 
     fn refresh_location(&mut self, player: u8, loc: u8, records: &[Option<Query>]) {
+        let mut numbered = self.numbered;
+        let mut number = |card: &mut Card| {
+            if card.id == 0 {
+                numbered += 1;
+                card.id = numbered;
+            }
+        };
         let Some(side) = self.sides.get_mut(player as usize) else { return };
         if let Some(pile) = side.pile(loc) {
             // The query lists the whole pile: trust its length.
             pile.resize_with(records.len(), Card::default);
             for (card, record) in pile.iter_mut().zip(records) {
+                number(card);
                 if let Some(record) = record {
                     card.refresh(record);
                 }
             }
+            self.numbered = numbered;
             return;
         }
         let zones: &mut [Option<Card>] = match loc {
@@ -239,9 +380,24 @@ impl Projection {
         for (slot, record) in zones.iter_mut().zip(records) {
             match record {
                 None => *slot = None,
-                Some(record) => slot.get_or_insert_with(Card::default).refresh(record),
+                Some(record) => {
+                    let card = slot.get_or_insert_with(Card::default);
+                    number(card);
+                    card.refresh(record);
+                }
             }
         }
+        self.numbered = numbered;
+    }
+
+    /// `cards`, each numbered as a new one.
+    fn dealt(&mut self, cards: impl Iterator<Item = Card>) -> Vec<Card> {
+        cards
+            .map(|mut card| {
+                self.number(&mut card);
+                card
+            })
+            .collect()
     }
 
     fn end_battle(&mut self) {
@@ -250,6 +406,29 @@ impl Projection {
     }
 
     pub fn apply(&mut self, message: &Message) {
+        // A message that may tell a hand's card where it lies, the hand
+        // otherwise the same: a kept card told again at a place is no longer
+        // kept apart (`Side::kept`).
+        let told = matches!(message, Message::ConfirmCards { .. } | Message::Chaining { .. } | Message::UpdateData { .. } | Message::UpdateCard { .. });
+        let before = told.then(|| self.sides.each_ref().map(|side| (!side.kept.is_empty()).then(|| (side.hand.len(), side.unknown_places()))));
+        self.absorb(message);
+        for (side, before) in self.sides.iter_mut().zip(before.into_iter().flatten()) {
+            let Some((size, unknown)) = before else { continue };
+            if side.hand.len() != size {
+                side.kept.clear();
+                continue;
+            }
+            let now = side.unknown_places();
+            for at in (0..size.min(64)).filter(|at| unknown & !now & (1 << at) != 0) {
+                if let Some(code) = side.hand[at].told() {
+                    side.keep_off(code);
+                }
+            }
+            side.settle();
+        }
+    }
+
+    fn absorb(&mut self, message: &Message) {
         use Message::*;
         match message {
             Start { seat, observer, life_points, deck, extra } => {
@@ -261,7 +440,7 @@ impl Projection {
                 self.life_points = [life_points[0] as i32, life_points[1] as i32];
                 for p in 0..2 {
                     self.sides[p] = Side { deck: deck[p] as u32, ..Side::default() };
-                    self.sides[p].extra = vec![Card::default(); extra[p] as usize];
+                    self.sides[p].extra = self.dealt((0..extra[p]).map(|_| Card::default()));
                 }
             }
             NewTurn { player } => {
@@ -285,15 +464,20 @@ impl Projection {
                 self.summoning.clear();
             }
             Draw { player, cards } => {
+                let drawn = self.dealt(cards.iter().map(|(code, pos)| Card::known(*code, *pos)));
                 if let Some(side) = self.sides.get_mut(*player as usize) {
                     side.deck = side.deck.saturating_sub(cards.len() as u32);
-                    side.hand.extend(cards.iter().map(|(code, pos)| Card::known(*code, *pos)));
+                    side.hand.extend(drawn);
                 }
             }
             Move { code, from, to, .. } => {
+                if from.location == location::HAND {
+                    self.left_hand(*from, *code);
+                }
                 let mut card = if from.is_none() { Card::default() } else { self.take(*from) };
+                self.number(&mut card);
                 if *code != 0 {
-                    card.code = Some(*code);
+                    card.tell(*code);
                 }
                 // A control change preserves the registered coin; leaving the
                 // monster zone or being turned face-down resets it.
@@ -306,10 +490,18 @@ impl Projection {
                     card.attack = None;
                     card.defense = None;
                     card.level = None;
+                    (card.kind, card.attribute, card.race) = (None, None, None);
                     card.counters = 0;
                     card.negated = false;
                     card.attacked = false;
                     card.battles = 0;
+                }
+                // The cards under a monster stay with it when its control
+                // changes.  Where it leaves the field they leave from under it
+                // after it does, each moved by a message of its own; and it
+                // takes those it is Summoned with while still in the Extra
+                // Deck.  From anywhere else it comes with none.
+                if from.location & (location::MZONE | location::EXTRA) == 0 {
                     card.materials.clear();
                 }
                 card.position = to.position;
@@ -325,7 +517,7 @@ impl Projection {
                     card.position = *current as u32;
                     if !card.face_up() { card.coin_effect = None; }
                     if *code != 0 {
-                        card.code = Some(*code);
+                        card.tell(*code);
                     }
                 }
             }
@@ -342,10 +534,10 @@ impl Projection {
                 let mut b = self.take(second.1);
                 // Each card ends up where the other one was.
                 if first.0 != 0 {
-                    a.code = Some(first.0);
+                    a.tell(first.0);
                 }
                 if second.0 != 0 {
-                    b.code = Some(second.0);
+                    b.tell(second.0);
                 }
                 a.position = second.1.position;
                 b.position = first.1.position;
@@ -511,14 +703,29 @@ impl Projection {
             }
             ShuffleHand { player, codes } | ShuffleExtra { player, codes } => {
                 let hand = matches!(message, ShuffleHand { .. });
+                let shuffled = self.dealt(codes.iter().map(|c| Card::known(*c, 0)));
                 if let Some(side) = self.sides.get_mut(*player as usize) {
+                    if hand {
+                        // The cards known in the hand are still in it, their places not.
+                        side.kept.extend(side.hand.iter().filter_map(Card::told));
+                    }
                     let pile = if hand { &mut side.hand } else { &mut side.extra };
-                    *pile = codes.iter().map(|c| Card::known(*c, 0)).collect();
+                    *pile = shuffled;
+                    if hand {
+                        // Those the message tells again are known at their places.
+                        for code in codes.iter().filter(|code| **code != 0) {
+                            side.keep_off(*code);
+                        }
+                        side.settle();
+                    }
                 }
             }
             ShuffleSetCard { from, to, .. } => {
                 let cards: Vec<Card> = from.iter().map(|at| self.take(*at)).collect();
-                for (card, at) in cards.into_iter().zip(to) {
+                for (mut card, at) in cards.into_iter().zip(to) {
+                    card.lost = true;
+                    card.id = 0;
+                    self.number(&mut card);
                     self.put(*at, card);
                 }
             }
@@ -534,9 +741,39 @@ impl Projection {
         }
     }
 
+    /// The cards under the monsters of the field, which both players may look
+    /// at: each at [`Location::Overlay`] with the zone of its monster, as a
+    /// card of a pile is shown, the first player's then the second's.  No
+    /// observation lists them, and no pilot reads them.
+    pub fn materials(&self, db: &dyn CardDatabase) -> Vec<CardView> {
+        let mut found = Vec::new();
+        for (controller, side) in self.sides.iter().enumerate() {
+            for (sequence, monster) in side.monsters.iter().enumerate() {
+                let at = CardRef { controller: controller as u8, location: Location::Overlay, sequence: sequence as u32 };
+                found.extend(monster.iter().flat_map(|monster| &monster.materials).map(|card| self.view(0, db, at, card, Shown::Whole)));
+            }
+        }
+        found
+    }
+
     /// What `me` sees, in the policies' vocabulary.
     pub fn observation(&self, me: u8, db: &dyn CardDatabase) -> Observation {
-        self.observed(me, db, false)
+        self.observed(me, db, Shown::Seat)
+    }
+
+    /// The same as [`Projection::observation`], with the other player's
+    /// cards `me` was shown and can still tell apart: a face-down card whose
+    /// identity it saw and has followed since, not shuffled among face-down
+    /// cards since ([`Card::lost`]), shown with its printed stats; and the
+    /// cards it knew in a hand that has been shuffled, shown on that hand's
+    /// cards of unknown identity in no order of theirs ([`Side::kept`]).  A
+    /// card it saw and cannot tell apart, shuffled into its Deck or among
+    /// face-down cards or gone from a hand where a card left unseen, is not
+    /// shown.  Built from the messages the seat is given alone, as
+    /// [`Projection::observation`] is: what a person at the seat keeps,
+    /// which a network trained on it reads, and no pilot.
+    pub fn observation_kept(&self, me: u8, db: &dyn CardDatabase) -> Observation {
+        self.observed(me, db, Shown::Kept)
     }
 
     /// The same as [`Projection::observation`], with every card this
@@ -547,10 +784,10 @@ impl Projection {
     /// from `me`'s seat: what a critic that sees the hidden cards in training
     /// reads, and never a seat that plays.
     pub fn observation_whole(&self, me: u8, db: &dyn CardDatabase) -> Observation {
-        self.observed(me, db, true)
+        self.observed(me, db, Shown::Whole)
     }
 
-    fn observed(&self, me: u8, db: &dyn CardDatabase, whole: bool) -> Observation {
+    fn observed(&self, me: u8, db: &dyn CardDatabase, shown: Shown) -> Observation {
         let mut cards = Vec::new();
         let mut pile_sizes = Vec::new();
         for (p, side) in self.sides.iter().enumerate() {
@@ -563,18 +800,25 @@ impl Projection {
             ];
             for (loc, pile) in piles {
                 pile_sizes.push((p, loc, pile.len() as u32));
-                if loc == Location::Extra && p != me && !whole {
+                if loc == Location::Extra && p != me && shown != Shown::Whole {
                     continue;
                 }
+                // The cards kept of a shuffled hand, each shown on one of its
+                // cards of unknown identity.
+                let mut kept = side.kept.iter().filter(|_| loc == Location::Hand && p != me && shown == Shown::Kept);
                 for (sequence, card) in pile.iter().enumerate() {
-                    cards.push(self.view(me, db, CardRef { controller: p, location: loc, sequence: sequence as u32 }, card, whole));
+                    let at = CardRef { controller: p, location: loc, sequence: sequence as u32 };
+                    match if card.told().is_none() { kept.next() } else { None } {
+                        Some(code) => cards.push(self.view(me, db, at, &Card { code: Some(*code), lost: false, ..card.clone() }, shown)),
+                        None => cards.push(self.view(me, db, at, card, shown)),
+                    }
                 }
             }
             pile_sizes.push((p, Location::Deck, side.deck));
             for (loc, zone) in [(Location::MonsterZone, &side.monsters[..]), (Location::SpellTrapZone, &side.spells[..])] {
                 for (sequence, card) in zone.iter().enumerate() {
                     if let Some(card) = card {
-                        cards.push(self.view(me, db, CardRef { controller: p, location: loc, sequence: sequence as u32 }, card, whole));
+                        cards.push(self.view(me, db, CardRef { controller: p, location: loc, sequence: sequence as u32 }, card, shown));
                     }
                 }
             }
@@ -607,15 +851,21 @@ impl Projection {
         }
     }
 
-    fn view(&self, me: u8, db: &dyn CardDatabase, at: CardRef, card: &Card, whole: bool) -> CardView {
-        let seen = whole
-            || at.controller == me
-            || card.face_up()
-            || !matches!(at.location, Location::MonsterZone | Location::SpellTrapZone);
-        let code = card.code.filter(|_| seen || at.controller == me);
+    fn view(&self, me: u8, db: &dyn CardDatabase, at: CardRef, card: &Card, shown: Shown) -> CardView {
+        let on_field = matches!(at.location, Location::MonsterZone | Location::SpellTrapZone);
+        let code = match shown {
+            Shown::Whole => card.code,
+            _ if at.controller == me => card.code,
+            Shown::Seat => card.code.filter(|_| card.face_up() || !on_field),
+            Shown::Kept => card.told(),
+        };
+        // The other player's face-down card kept by its identity: its
+        // printed stats, which are all its identity tells.
+        let live = shown != Shown::Kept || at.controller == me || card.face_up() || !on_field;
+        let current = |value: Option<i32>| value.filter(|_| live);
         let printed = code.and_then(|c| db.card(c));
-        let stat = |current: Option<i32>, base: fn(&ygo_policies::cards::CardData) -> i32| {
-            code.and(current).or_else(|| printed.map(base)).unwrap_or(0)
+        let stat = |value: Option<i32>, base: fn(&ygo_policies::cards::CardData) -> i32| {
+            code.and(current(value)).or_else(|| printed.map(base)).unwrap_or(0)
         };
         CardView {
             at,
@@ -626,7 +876,7 @@ impl Projection {
             },
             attack: stat(card.attack, |d| d.attack),
             defense: stat(card.defense, |d| d.defense),
-            level: code.and(card.level).or_else(|| printed.map(|d| d.level)).unwrap_or(0),
+            level: code.and(card.level.filter(|_| live)).or_else(|| printed.map(|d| d.level)).unwrap_or(0),
             can_attack: self.can_attack(at, card),
             battles: if at.location == Location::MonsterZone { card.battles } else { 0 },
             counters: card.counters,
@@ -651,6 +901,17 @@ impl Projection {
             && card.position == position::FACEUP_ATTACK
             && !card.attacked
     }
+}
+
+/// Which of a projection's views a card is shown in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// What the seat is shown ([`Projection::observation`]).
+    Seat,
+    /// What the seat keeps ([`Projection::observation_kept`]).
+    Kept,
+    /// Every card the projection knows ([`Projection::observation_whole`]).
+    Whole,
 }
 
 pub fn location_of(bits: u8) -> Location {
@@ -776,5 +1037,234 @@ mod tests {
         projection.apply(&Message::Move { code: MONSTER, from: zone, to: grave, reason: 0 });
         let left = projection.card_mut(1, location::GRAVE, 0).expect("in the Graveyard");
         assert!(!left.negated);
+    }
+
+    /// A card keeps its number as it moves and is turned, whoever's side it
+    /// comes to lie on; one that comes back from the Deck, and each card of a
+    /// hand once shuffled, is another.  Redacted or not, the messages number
+    /// the cards alike.
+    #[test]
+    fn a_card_is_numbered_as_it_moves_until_it_cannot_be_told_from_others() {
+        let mut shown = started();
+        let mut whole = started();
+        let mut apply = |hidden: Message, told: Message| {
+            shown.apply(&hidden);
+            whole.apply(&told);
+        };
+        let card = |sequence| Loc { controller: 0, location: location::MZONE, sequence, position: position::FACEUP_ATTACK };
+        let taken = |sequence| Loc { controller: 1, ..card(sequence) };
+        let deck = Loc { controller: 1, location: location::DECK, sequence: 0, position: position::FACEDOWN };
+        let facedown = |code| Message::Draw { player: 1, cards: vec![(code, position::FACEDOWN), (0, position::FACEDOWN)] };
+        apply(facedown(0), facedown(SEEN));
+        let summoned = Message::Move { code: SEEN, from: hand(0), to: taken(2), reason: 0 };
+        apply(summoned.clone(), summoned);
+        let stolen = Message::Move { code: SEEN, from: taken(2), to: card(0), reason: 0 };
+        apply(stolen.clone(), stolen);
+        let back = Message::Move { code: SEEN, from: card(0), to: deck, reason: 0 };
+        apply(back.clone(), back);
+        let again = |code| Message::Move { code, from: deck, to: hand(1), reason: 0 };
+        apply(again(0), again(SEEN));
+        apply(Message::ShuffleHand { player: 1, codes: vec![0; 2] }, Message::ShuffleHand { player: 1, codes: vec![SEEN, OTHER] });
+        let ids = |projection: &Projection| projection.sides[1].hand.iter().map(|card| card.id).collect::<Vec<_>>();
+        assert_eq!(ids(&shown), ids(&whole));
+
+        let id = |projection: &Projection, at: Location, controller, sequence| projection.card(controller, at, sequence).map(|card| card.id);
+        let mut projection = started();
+        projection.apply(&facedown(SEEN));
+        let first = id(&projection, Location::Hand, 1, 0);
+        assert!(first.is_some_and(|first| first > 0));
+        assert_ne!(first, id(&projection, Location::Hand, 1, 1));
+        projection.apply(&Message::Move { code: SEEN, from: hand(0), to: taken(2), reason: 0 });
+        projection.apply(&Message::Move { code: SEEN, from: taken(2), to: card(0), reason: 0 });
+        assert_eq!(id(&projection, Location::MonsterZone, 0, 0), first);
+        let (previous, current) = (position::FACEUP_ATTACK as u8, position::FACEDOWN_DEFENSE as u8);
+        projection.apply(&Message::PosChange { code: SEEN, controller: 0, location: location::MZONE, sequence: 0, previous, current });
+        assert_eq!(id(&projection, Location::MonsterZone, 0, 0), first);
+        projection.apply(&Message::Move { code: SEEN, from: card(0), to: deck, reason: 0 });
+        projection.apply(&Message::Move { code: SEEN, from: deck, to: hand(1), reason: 0 });
+        let returned = id(&projection, Location::Hand, 1, 1);
+        assert!(returned.is_some() && returned != first);
+        projection.apply(&Message::ShuffleHand { player: 1, codes: vec![0; 2] });
+        assert!(!ids(&projection).contains(&returned.unwrap()));
+        // A card the stream did not tell of, found by the field's refresh, is numbered there.
+        projection.apply(&Message::UpdateData { player: 0, location: location::SZONE, cards: vec![Some(Query::default()), None] });
+        assert!(id(&projection, Location::SpellTrapZone, 0, 0).is_some_and(|id| id > returned.unwrap()));
+        assert_eq!(id(&projection, Location::SpellTrapZone, 0, 1), None);
+    }
+
+    /// An Xyz monster takes its materials while it is still in the Extra
+    /// Deck and brings them to the field; and those of one that left are
+    /// taken from no monster that stays.
+    #[test]
+    fn materials_lie_under_their_own_monster() {
+        const XYZ: u32 = 84013237;
+        let mut projection = Projection::new(Some(0));
+        projection.apply(&Message::Start { seat: 0, observer: false, life_points: [8000; 2], deck: [40; 2], extra: [2, 0] });
+        let zone = |sequence| Loc { controller: 0, location: location::MZONE, sequence, position: position::FACEUP_ATTACK };
+        let deck = Loc { controller: 0, location: location::DECK, sequence: 0, position: position::FACEDOWN };
+        let extra = |sequence| Loc { controller: 0, location: location::EXTRA, sequence, position: position::FACEDOWN };
+        let under = |host: Loc, index| Loc { location: host.location | location::OVERLAY, position: index, ..host };
+        let mut moved = |code, from, to| projection.apply(&Message::Move { code, from, to, reason: 0 });
+        for (sequence, code) in [(0, SEEN), (1, OTHER), (2, SEEN), (3, OTHER)] {
+            moved(code, deck, zone(sequence));
+        }
+        // The second of the Extra Deck takes two monsters, the first the others.
+        moved(SEEN, zone(0), under(extra(1), 0));
+        moved(OTHER, zone(1), under(extra(1), 1));
+        moved(XYZ, extra(1), zone(0));
+        moved(SEEN, zone(2), under(extra(0), 0));
+        moved(OTHER, zone(3), under(extra(0), 1));
+        moved(XYZ, extra(0), zone(1));
+        let names = |projection: &Projection, sequence: usize| {
+            projection.sides[0].monsters[sequence].as_ref().map(|card| card.materials.iter().filter_map(|card| card.code).collect::<Vec<_>>())
+        };
+        assert_eq!(names(&projection, 0), Some(vec![SEEN, OTHER]));
+        assert_eq!(names(&projection, 1), Some(vec![SEEN, OTHER]));
+        // Both players may look at them; an observation names none.
+        let db = ygo_policies::cards::MemoryCards::default();
+        let told: Vec<_> = projection.materials(&db).iter().map(|card| (card.at.controller, card.at.sequence, card.code)).collect();
+        assert_eq!(told, [(0, 0, Some(SEEN)), (0, 0, Some(OTHER)), (0, 1, Some(SEEN)), (0, 1, Some(OTHER))]);
+        assert!(projection.materials(&db).iter().all(|card| card.at.location == Location::Overlay && !card.can_attack));
+        assert!(projection.observation_whole(0, &db).cards.iter().all(|card| card.at.location != Location::Overlay));
+        let mut moved = |code, from, to| projection.apply(&Message::Move { code, from, to, reason: 0 });
+        let grave = |sequence| Loc { controller: 0, location: location::GRAVE, sequence, position: position::FACEUP };
+        // One is detached; then the monster leaves, and its other after it.
+        moved(SEEN, under(zone(0), 0), grave(0));
+        assert_eq!(names(&projection, 0), Some(vec![OTHER]));
+        // Taken by the other player, a monster keeps what lies under it.
+        let taken = Loc { controller: 1, ..zone(4) };
+        projection.apply(&Message::Move { code: XYZ, from: zone(1), to: taken, reason: 0 });
+        assert_eq!(names(&projection, 1), None);
+        let numbers = |cards: &[Card]| cards.iter().map(|card| card.id).collect::<Vec<_>>();
+        let held = projection.sides[1].monsters[4].as_ref().map(|card| numbers(&card.materials)).unwrap();
+        assert_eq!(held.len(), 2);
+        // It leaves, and they after it: the cards that lay under it.
+        let mut moved = |code, from, to| projection.apply(&Message::Move { code, from, to, reason: 0 });
+        moved(XYZ, taken, grave(1));
+        moved(SEEN, under(grave(1), 0), grave(2));
+        moved(OTHER, under(grave(1), 0), grave(3));
+        let grave = &projection.sides[0].grave;
+        assert_eq!(numbers(&grave[2..]), held);
+        assert!(grave.iter().all(|card| card.materials.is_empty()));
+        assert_eq!(projection.sides[0].grave.len(), 4);
+    }
+
+    const SEEN: u32 = 46986414;
+    const SPELL: u32 = 83764718;
+    const OTHER: u32 = 5318639;
+
+    fn started() -> Projection {
+        let mut projection = Projection::new(Some(0));
+        projection.apply(&Message::Start { seat: 0, observer: false, life_points: [8000; 2], deck: [40; 2], extra: [0, 0] });
+        projection
+    }
+
+    fn hand(sequence: u32) -> Loc {
+        Loc { controller: 1, location: location::HAND, sequence, position: position::FACEDOWN }
+    }
+
+    /// The other player's codes at `location` in `observation`, in order of their codes.
+    fn codes(observation: &Observation, location: Location) -> Vec<Option<u32>> {
+        let mut codes: Vec<_> =
+            observation.cards.iter().filter(|card| card.at.controller == 1 && card.at.location == location).map(|card| card.code).collect();
+        codes.sort();
+        codes
+    }
+
+    /// The other player's monster seen face-up and turned face-down is shown
+    /// by the kept view alone, with its printed stats; so is a card of that
+    /// player's hand the seat was shown, once the hand is shuffled, on one of
+    /// its cards.  Told again where it lies, it is shown once; leaving shown,
+    /// it is taken off, and another card leaving shown leaves it kept.
+    #[test]
+    fn the_kept_view_shows_what_the_seat_saw_and_can_tell_apart() {
+        let printed = ygo_policies::cards::CardData { code: SEEN, attack: 1800, defense: 1000, level: 4, ..Default::default() };
+        let db = ygo_policies::cards::MemoryCards([(SEEN, printed)].into_iter().collect());
+        let mut projection = started();
+        let deck = Loc { controller: 1, location: location::DECK, sequence: 0, position: position::FACEDOWN };
+        let zone = Loc { controller: 1, location: location::MZONE, sequence: 0, position: position::FACEUP_ATTACK };
+        projection.apply(&Message::Move { code: SEEN, from: deck, to: zone, reason: 0 });
+        projection.apply(&Message::UpdateCard {
+            player: 1,
+            location: location::MZONE,
+            sequence: 0,
+            card: Some(Query { code: Some(SEEN), position: Some(position::FACEUP_ATTACK), attack: Some(2300), ..Query::default() }),
+        });
+        let down = position::FACEDOWN_DEFENSE as u8;
+        projection.apply(&Message::PosChange { code: 0, controller: 1, location: location::MZONE, sequence: 0, previous: position::FACEUP_ATTACK as u8, current: down });
+        assert_eq!(codes(&projection.observation(0, &db), Location::MonsterZone), [None]);
+        assert_eq!(codes(&projection.observation_whole(0, &db), Location::MonsterZone), [Some(SEEN)]);
+        let kept = projection.observation_kept(0, &db);
+        assert_eq!(codes(&kept, Location::MonsterZone), [Some(SEEN)]);
+        let monster = kept.cards.iter().find(|card| card.at.location == Location::MonsterZone).unwrap();
+        assert_eq!((monster.attack, monster.defense, monster.level), (1800, 1000, 4));
+
+        projection.apply(&Message::Draw { player: 1, cards: vec![(0, position::FACEDOWN); 3] });
+        projection.apply(&Message::ConfirmCards { player: 1, cards: vec![(SPELL, hand(1))] });
+        assert_eq!(codes(&projection.observation(0, &db), Location::Hand), [None, None, Some(SPELL)]);
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::Hand), [None, None, Some(SPELL)]);
+        projection.apply(&Message::ShuffleHand { player: 1, codes: vec![0; 3] });
+        assert_eq!(codes(&projection.observation(0, &db), Location::Hand), [None, None, None]);
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::Hand), [None, None, Some(SPELL)]);
+        projection.apply(&Message::ConfirmCards { player: 1, cards: vec![(SPELL, hand(2))] });
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::Hand), [None, None, Some(SPELL)]);
+        projection.apply(&Message::ShuffleHand { player: 1, codes: vec![0; 3] });
+
+        let grave = Loc { controller: 1, location: location::GRAVE, sequence: 0, position: position::FACEUP };
+        projection.apply(&Message::Move { code: OTHER, from: hand(0), to: grave, reason: 0 });
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::Hand), [None, Some(SPELL)]);
+        projection.apply(&Message::Move { code: SPELL, from: hand(1), to: grave, reason: 0 });
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::Hand), [None]);
+        // The seat's own view is as it was all along.
+        assert_eq!(projection.observation(0, &db).cards.len(), projection.observation_kept(0, &db).cards.len());
+    }
+
+    /// A card of the hand's that leaves it unseen, from a place the seat
+    /// does not know, may be the one kept there: the kept cards are dropped.
+    /// From a place it knows, its identity goes with it, face-down.
+    #[test]
+    fn a_card_leaving_the_hand_unseen_takes_what_is_kept_with_it() {
+        let db = ygo_policies::cards::MemoryCards::default();
+        let set = |sequence| Loc { controller: 1, location: location::SZONE, sequence, position: position::FACEDOWN };
+        let mut projection = started();
+        projection.apply(&Message::Draw { player: 1, cards: vec![(0, position::FACEDOWN); 3] });
+        projection.apply(&Message::ConfirmCards { player: 1, cards: vec![(SPELL, hand(2)), (OTHER, hand(0))] });
+        projection.apply(&Message::Move { code: 0, from: hand(2), to: set(0), reason: 0 });
+        assert_eq!(codes(&projection.observation(0, &db), Location::SpellTrapZone), [None]);
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::SpellTrapZone), [Some(SPELL)]);
+        projection.apply(&Message::ShuffleHand { player: 1, codes: vec![0; 2] });
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::Hand), [None, Some(OTHER)]);
+        projection.apply(&Message::Move { code: 0, from: hand(1), to: set(1), reason: 0 });
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::Hand), [None]);
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::SpellTrapZone), [None, Some(SPELL)]);
+    }
+
+    /// Face-down cards shuffled among their zones are told only to have been
+    /// shuffled: the kept view shows none of them until one is told again,
+    /// and the whole view names them all.
+    #[test]
+    fn cards_shuffled_face_down_are_lost_to_the_kept_view() {
+        let db = ygo_policies::cards::MemoryCards::default();
+        let zone = |sequence, position| Loc { controller: 1, location: location::MZONE, sequence, position };
+        let deck = Loc { controller: 1, location: location::DECK, sequence: 0, position: position::FACEDOWN };
+        let mut projection = started();
+        for (sequence, code) in [(0, SEEN), (1, OTHER)] {
+            projection.apply(&Message::Move { code, from: deck, to: zone(sequence, position::FACEUP_ATTACK), reason: 0 });
+            let (previous, current) = (position::FACEUP_ATTACK as u8, position::FACEDOWN_DEFENSE as u8);
+            projection.apply(&Message::PosChange { code: 0, controller: 1, location: location::MZONE, sequence: sequence as u8, previous, current });
+        }
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::MonsterZone), [Some(OTHER), Some(SEEN)]);
+        let down = position::FACEDOWN_DEFENSE;
+        projection.apply(&Message::ShuffleSetCard {
+            location: location::MZONE,
+            from: vec![zone(0, down), zone(1, down)],
+            to: vec![zone(1, down), zone(0, down)],
+        });
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::MonsterZone), [None, None]);
+        assert_eq!(codes(&projection.observation_whole(0, &db), Location::MonsterZone), [Some(OTHER), Some(SEEN)]);
+        let (previous, current) = (down as u8, position::FACEUP_ATTACK as u8);
+        projection.apply(&Message::PosChange { code: SEEN, controller: 1, location: location::MZONE, sequence: 1, previous, current });
+        projection.apply(&Message::PosChange { code: 0, controller: 1, location: location::MZONE, sequence: 1, previous: current, current: previous });
+        assert_eq!(codes(&projection.observation_kept(0, &db), Location::MonsterZone), [None, Some(SEEN)]);
     }
 }

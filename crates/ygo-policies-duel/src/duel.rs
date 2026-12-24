@@ -206,6 +206,8 @@ pub struct Duel<'a> {
     piles: [[u16; 2]; 2],
     /// Host-side counters are deliberately outside the native snapshot.
     snapshot_metrics: Option<SnapshotMetrics>,
+    /// What the field's refresh asks of each card ([`Duel::refresh_with`]).
+    refresh: u32,
 }
 
 impl Drop for Duel<'_> {
@@ -286,12 +288,16 @@ impl Core {
         };
         unsafe {
             let mut handle = ptr::null_mut();
-            let status = (self.create)(&mut handle, &raw);
+            let create = match self.create_without_arena {
+                Some(create) if !self.arenas => create,
+                _ => self.create,
+            };
+            let status = create(&mut handle, &raw);
             if status != 0 {
                 return Err(format!("OCG_CreateDuel: {status}"));
             }
             let duel = Duel { core: self, handle, owned: true, errors, life_points: options.life_points,
-                piles: [[0; 2]; 2], snapshot_metrics: None };
+                piles: [[0; 2]; 2], snapshot_metrics: None, refresh: query::RECOMMENDED };
             for name in ["constant.lua", "utility.lua"] {
                 let name = CString::new(name).unwrap();
                 if core::scripts(payload, handle, name.as_ptr()) == 0 {
@@ -307,6 +313,13 @@ impl Core {
     /// where that stream stopped) and goes in from its first card to its
     /// last, then the Extra Deck in its own order.
     pub fn deal(&self, options: &DuelOptions, decks: &[Deck; 2]) -> Result<Duel<'_>> {
+        self.deal_ruled(options, decks, &Default::default())
+    }
+
+    /// [`Core::deal`] with each seat's rules ([`Duel::rule`]), run once
+    /// every card is in and before the duel starts: seat 0's in order, then
+    /// seat 1's.  With none it is the same duel.
+    pub fn deal_ruled(&self, options: &DuelOptions, decks: &[Deck; 2], rules: &[Vec<String>; 2]) -> Result<Duel<'_>> {
         if let Some(code) = self.missing(decks.iter().flat_map(|d| d.main.iter().chain(&d.extra))) {
             return Err(format!("Deck card {code} is absent from the database"));
         }
@@ -323,6 +336,7 @@ impl Core {
                 }
             }
         }
+        duel.rules(rules)?;
         duel.start();
         Ok(duel)
     }
@@ -340,7 +354,7 @@ impl<'a> Duel<'a> {
     /// duel, and the host leaves it alone while this one steps it.
     pub unsafe fn borrow(core: &'a Core, handle: *mut c_void) -> Self {
         Duel { core, handle, owned: false, errors: Box::default(), life_points: [0; 2], piles: [[0; 2]; 2],
-            snapshot_metrics: None }
+            snapshot_metrics: None, refresh: query::RECOMMENDED }
     }
 
     /// The engine's `OCG_Duel`.
@@ -352,7 +366,8 @@ impl<'a> Duel<'a> {
     /// snapshots, the hidden-card swap and random reseeding, and, for a
     /// borrowed duel, can lend its log handler ([`Duel::with_logs`]).
     pub fn can_search(&self) -> bool {
-        self.core.has_reseed()
+        self.core.has_snapshots()
+            && self.core.has_reseed()
             && (self.owned || self.core.extensions.as_ref().is_some_and(|extensions| extensions.swap_log.is_some()))
     }
 
@@ -450,6 +465,32 @@ impl<'a> Duel<'a> {
         }
     }
 
+    /// Run a rule of seat `player`, as a game runs a setup of its own:
+    /// `source` is the body of a function given the seat as its argument
+    /// (`local tp = ...`), here its `index`th.  What it registers, a global
+    /// effect say, is the duel's from then on.  Only before [`Duel::start`];
+    /// a script error is an `Err`.
+    pub fn rule(&mut self, player: u8, index: usize, source: &str) -> Result<()> {
+        let chunk = format!("(function(...)\n{source}\nend)({player})\n");
+        let name = CString::new(format!("rule-{player}-{index}.lua")).unwrap();
+        let loaded = unsafe { (self.core.resources.load)(self.handle, chunk.as_ptr(), chunk.len() as u32, name.as_ptr()) };
+        let errors = self.errors.borrow();
+        if loaded != 1 || !errors.is_empty() {
+            return Err(format!("Seat {player}'s rule {index}: {}", errors.join("\n")));
+        }
+        Ok(())
+    }
+
+    /// Each seat's rules in order, seat 0's first.
+    pub(crate) fn rules(&mut self, rules: &[Vec<String>; 2]) -> Result<()> {
+        for (player, rules) in rules.iter().enumerate() {
+            for (index, source) in rules.iter().enumerate() {
+                self.rule(player as u8, index, source)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Start the duel: the opening hands are drawn at the first step.
     pub fn start(&mut self) {
         unsafe { (self.core.start)(self.handle) }
@@ -532,9 +573,17 @@ impl<'a> Duel<'a> {
         updates
     }
 
+    /// Ask `flags` of each card in the field's refresh from here on, in place
+    /// of `wire::query::RECOMMENDED`: `wire::query::CURRENT` for a seat that
+    /// is shown what a card is now.  The duel and its questions are the same
+    /// whatever is asked.
+    pub fn refresh_with(&mut self, flags: u32) {
+        self.refresh = flags;
+    }
+
     /// Copy the engine-owned query buffer straight into its final message.
     fn location_message(&self, controller: u8, location: u32) -> Vec<u8> {
-        let q = Query { flags: query::RECOMMENDED, controller, location, sequence: 0, overlay: 0 };
+        let q = Query { flags: self.refresh, controller, location, sequence: 0, overlay: 0 };
         let mut length = 0;
         let bytes = unsafe { (self.core.query)(self.handle, &mut length, &q) };
         let mut message = Vec::with_capacity(3 + length as usize);

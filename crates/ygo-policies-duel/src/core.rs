@@ -122,6 +122,7 @@ pub(crate) type LogHandler = unsafe extern "C" fn(Handle, *const c_char, i32);
 #[cfg(feature = "bundled")]
 extern "C" {
     fn OCG_CreateDuel(out: *mut Handle, options: *const Options) -> i32;
+    fn OCG_CreateDuelWithoutArena(out: *mut Handle, options: *const Options) -> i32;
     fn OCG_DestroyDuel(duel: Handle);
     fn OCG_DuelNewCard(duel: Handle, card: *const NewCard);
     fn OCG_StartDuel(duel: Handle);
@@ -239,6 +240,20 @@ pub(crate) unsafe extern "C" fn log(payload: Handle, text: *const c_char, kind: 
 
 pub(crate) unsafe extern "C" fn done(_: Handle, _: *mut CardData) {}
 
+/// The `.lua` files of `folder`, not of its subfolders, into `scripts`
+/// where it has none of that name.
+fn read_scripts(folder: &Path, scripts: &mut HashMap<String, Vec<u8>>) -> Result<()> {
+    for file in std::fs::read_dir(folder).map_err(|e| e.to_string())? {
+        let file = file.map_err(|e| e.to_string())?;
+        if file.path().extension().and_then(|e| e.to_str()) == Some("lua") {
+            scripts
+                .entry(file.file_name().to_string_lossy().into_owned())
+                .or_insert(std::fs::read(file.path()).map_err(|e| e.to_string())?);
+        }
+    }
+    Ok(())
+}
+
 pub(crate) unsafe fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T> {
     library
         .get::<T>(name)
@@ -255,6 +270,10 @@ pub struct Core {
     pub(crate) extensions: Option<Extensions>,
     pub(crate) resources: Box<Resources>,
     pub(crate) create: unsafe extern "C" fn(*mut Handle, *const Options) -> i32,
+    /// The fork's duel without an arena, where this engine has it.
+    pub(crate) create_without_arena: Option<unsafe extern "C" fn(*mut Handle, *const Options) -> i32>,
+    /// Whether this core's duels are made with an arena ([`Core::without_arenas`]).
+    pub(crate) arenas: bool,
     pub(crate) destroy: unsafe extern "C" fn(Handle),
     pub(crate) new_card: unsafe extern "C" fn(Handle, *const NewCard),
     pub(crate) start: unsafe extern "C" fn(Handle),
@@ -288,19 +307,31 @@ impl Core {
         // pre-errata scripts.
         for folder in ["", "official", "pre-errata"] {
             let dir = script_dir.join(folder);
-            if !dir.is_dir() {
-                continue;
-            }
-            for file in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
-                let file = file.map_err(|e| e.to_string())?;
-                if file.path().extension().and_then(|e| e.to_str()) == Some("lua") {
-                    script_data
-                        .entry(file.file_name().to_string_lossy().into_owned())
-                        .or_insert(std::fs::read(file.path()).map_err(|e| e.to_string())?);
-                }
+            if dir.is_dir() {
+                read_scripts(&dir, &mut script_data)?;
             }
         }
         Self::with_engine(path, data, script_data)
+    }
+
+    /// The cards of another database beside this core's own, those it does
+    /// not have: a card it has is never replaced, so that a duel of its own
+    /// cards plays as it did.  Duels read card data when they start.
+    pub fn add_cards(&mut self, cards: &Path) -> Result<()> {
+        for (code, card) in Self::read_cards(cards)? {
+            self.resources.cards.entry(code).or_insert(card);
+        }
+        Ok(())
+    }
+
+    /// The scripts of another folder beside this core's own: its `.lua`
+    /// files, not its subfolders', of names this core has no script of.  A
+    /// script it has is never replaced.
+    pub fn add_scripts(&mut self, folder: &Path) -> Result<()> {
+        if !folder.is_dir() {
+            return Err(format!("{}: no folder of scripts", folder.display()));
+        }
+        read_scripts(folder, &mut self.resources.scripts)
     }
 
     /// The engine built at `path` and the card database `cards`, without
@@ -394,6 +425,14 @@ impl Core {
                     load: api!(OCG_LoadScript),
                 }),
                 create: api!(OCG_CreateDuel),
+                create_without_arena: match &library {
+                    Some(library) => symbol(library, b"OCG_CreateDuelWithoutArena").ok(),
+                    #[cfg(feature = "bundled")]
+                    None => Some(OCG_CreateDuelWithoutArena),
+                    #[cfg(not(feature = "bundled"))]
+                    None => unreachable!(),
+                },
+                arenas: true,
                 destroy: api!(OCG_DestroyDuel),
                 new_card: api!(OCG_DuelNewCard),
                 start: api!(OCG_StartDuel),
@@ -423,10 +462,19 @@ impl Core {
         }
     }
 
+    /// This core with its duels made without an arena, where its engine can
+    /// ([`Core::duel`]): they have no bound of their own and take no snapshot,
+    /// so that no search plays on them.  The bound is what a long duel can
+    /// reach where a host never snapshots one.
+    pub fn without_arenas(mut self) -> Self {
+        self.arenas = false;
+        self
+    }
+
     /// Whether this engine has arena snapshots and the hidden-card swap.
-    /// The built-in one does.
+    /// The built-in one does, unless its duels are made without arenas.
     pub fn has_snapshots(&self) -> bool {
-        self.extensions.is_some()
+        self.arenas && self.extensions.is_some()
     }
 
     /// Whether simulated branches can randomize future engine chance events.

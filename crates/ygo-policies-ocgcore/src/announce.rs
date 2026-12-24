@@ -1,7 +1,36 @@
 //! OCGCore's card-announcement filter (`is_declarable`): a small stack
 //! program sent with `MSG_ANNOUNCE_CARD` that decides which names are legal.
 
+use std::sync::OnceLock;
+
 use ygo_policies::cards::{types, CardData};
+
+/// The pool's list (`data/wc2011.lflist.conf`), whose cards are the names a
+/// card may be named from: every card any deck of the pool can hold, banned
+/// ones too, one code a name.
+const POOL: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/wc2011.lflist.conf"));
+
+/// The codes of the pool's list in their order, each once: what a prompt to
+/// name a card offers, as many of them as the engine's filter allows.
+/// Naming a card no deck of the pool holds never matters, and the whole card
+/// database is some 14,500 names, too many to offer each a network's answer.
+pub fn nameable() -> &'static [u32] {
+    static CODES: OnceLock<Vec<u32>> = OnceLock::new();
+    CODES.get_or_init(|| {
+        let mut codes: Vec<u32> = POOL
+            .lines()
+            .filter_map(|line| {
+                let mut parts = line.split_whitespace();
+                let code = parts.next()?.parse().ok()?;
+                parts.next()?.parse::<u32>().ok()?;
+                Some(code)
+            })
+            .collect();
+        codes.sort_unstable();
+        codes.dedup();
+        codes
+    })
+}
 
 const BASE: u64 = 0x4000000000000000;
 const ADD: u64 = BASE;
