@@ -40,7 +40,7 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
         }
         // The last zone is for what a card of ours may bring: a body that
         // beats nothing does not take it.
-        if crate::trial::on("leaves-room") && ctx.monsters(ctx.me).len() >= 4 && ctx.data(code).tributes() == 0 {
+        if crate::trial::on("leaves-room") && ctx.obs.turn > 12 && ctx.monsters(ctx.me).len() >= 4 && ctx.data(code).tributes() == 0 {
             let fights = choice.kind == ChoiceKind::NormalSummon && ctx.main1() && t.has(ChoiceKind::EnterBattle)
                 && (opp_empty || ctx.monsters(ctx.opp).iter().any(|c| c.known() && ctx.data(code).attack > if c.position.attack { c.attack } else { c.defense }));
             if !fights {
@@ -287,7 +287,7 @@ pub fn set_spell_trap<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
     // was Set may stay there for the whole duel: one stays free.
     let taken = ctx.spell_traps(ctx.me).iter().filter(|c| c.at.sequence < 5).count();
     let spells = ctx.hand().iter().any(|c| ctx.view_data(c).is_spell());
-    if crate::trial::on("spell-room") && taken >= 4 && (spells || ctx.hand_size(ctx.me) <= 6) {
+    if crate::trial::on("spell-room") && ctx.obs.turn > 12 && taken >= 4 && (spells || ctx.hand_size(ctx.me) <= 6) {
         return None;
     }
     let answers = t.find_where(|c| {

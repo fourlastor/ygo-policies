@@ -24,6 +24,7 @@ const RED_GADGET: u32 = 86445415;
 const GREEN_GADGET: u32 = 41172955;
 const YELLOW_GADGET: u32 = 13839120;
 const CYBER_DRAGON: u32 = 70095154;
+const CAIUS: u32 = 9748752;
 const MACHINA_PEACEKEEPER: u32 = 78349103;
 const CARD_TROOPER: u32 = 85087012;
 const LIMITER_REMOVAL: u32 = 23171610;
@@ -162,6 +163,9 @@ impl Strategy for Machina {
             }
             (ChoiceKind::NormalSummon, MACHINA_GEARFRAME) => Some(1900.0),
             (ChoiceKind::NormalSummon, CARD_TROOPER) if ctx.graveyard(ctx.me).iter().all(|c| !ctx.is(c, MACHINA_FORTRESS)) => Some(1500.0),
+            // With nothing of theirs to banish he would banish one of ours,
+            // himself perhaps.
+            (_, CAIUS) if crate::trial::on("caius-target") && ctx.monsters(ctx.opp).is_empty() && ctx.spell_traps(ctx.opp).is_empty() => None,
             // Effect Veiler stops a monster's effect from the hand; on the field
             // it is nothing, but the last thing between us and their attacks.
             (_, EFFECT_VEILER) => {

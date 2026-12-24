@@ -84,6 +84,12 @@ impl SixSamurai {
             .min()
     }
 
+    /// Does a Samurai Summoned now put a counter that is worth something?
+    fn gains(ctx: &Ctx) -> bool {
+        ctx.face_up_on_field(ctx.me, GATEWAY)
+            || ctx.spell_traps(ctx.me).iter().any(|c| c.position.face_up && ctx.is(c, UNITED) && c.counters < 2)
+    }
+
     /// Gateway or United stands: every Samurai that comes is a counter.
     fn counting(ctx: &Ctx) -> bool {
         ctx.face_up_on_field(ctx.me, GATEWAY) || ctx.face_up_on_field(ctx.me, UNITED)
@@ -237,11 +243,11 @@ impl Strategy for SixSamurai {
         // Before the battle a Samurai's effect is for the monster none of ours
         // beats: he would give up an attack, or a comrade, for what falls to
         // an attack as well.
-        let ahead = crate::trial::on("samurai-fight") && ctx.main1() && t.has(ChoiceKind::EnterBattle);
+        let ahead = ctx.main1() && t.has(ChoiceKind::EnterBattle);
         let stands = |target: &&CardView| !ahead || target.at.location == Location::MonsterZone && !crate::staples::battle_takes(t, target);
         // After it one who has fought pays, beside two others or for Shinai's
         // sake, who brings another back.
-        let few = crate::trial::on("samurai-fight") && !ahead && Self::samurai_up(&ctx) < 3 && !ctx.face_up_on_field(ctx.me, SHINAI);
+        let few = !ahead && Self::samurai_up(&ctx) < 3 && !ctx.face_up_on_field(ctx.me, SHINAI);
         // Removal paid with a spare Samurai.
         if let Some(target) = Self::removal_target(&ctx, false).filter(stands).filter(|c| !few || c.attack > ctx.my_best_attack()) {
             if self.spare(&ctx, MIZUHO).map_or(false, |v| v < ctx.threat(target) + 300) {
@@ -271,7 +277,7 @@ impl Strategy for SixSamurai {
         // Return of the Six Samurai is an attack more, when it meets an open
         // field or a monster it beats: he is gone in the End Phase, but so is
         // what he took, and as a wall he would stand one turn as well.
-        if crate::trial::on("return-attacks") && ctx.main1() && t.has(ChoiceKind::EnterBattle) && !ctx.valley()
+        if ctx.main1() && t.has(ChoiceKind::EnterBattle) && !ctx.valley()
             && ctx.attack_locks().is_empty() && ctx.free_monster_zones(ctx.me) > 0 {
             let fighter = ctx.graveyard(ctx.me).into_iter().filter(|c| Self::is_samurai(&ctx, c)).max_by_key(|c| ctx.view_data(c).attack);
             let theirs = ctx.monsters(ctx.opp);
@@ -372,6 +378,16 @@ impl Strategy for SixSamurai {
             && ctx.obs.pile(ctx.me, Location::Extra).any(|c| ctx.is(c, SHI_EN)) {
             return Some(Some(2450.0 + ctx.data(code).attack as f64 / 100.0));
         }
+        // Face-up a Samurai puts counters on Gateway and United, half a search
+        // or a card; Set he puts none.  Kageki has 1,700 ATK beside another.
+        let small = matches!(code, KAGEKI | KAGEMUSHA | SHINAI | MIZUHO | HAND_OF_THE_SIX | SPIRIT_OF_THE_SIX | ENISHI);
+        let attack = ctx.data(code).attack + if code == KAGEKI && samurai_up >= 1 { 1500 } else { 0 };
+        let hurts = (ctx.opp_best_attack() - attack).max(0);
+        let counted = small && Self::gains(&ctx) && ctx.my_lp() - hurts >= 1500;
+        let stands = code == KAGEKI && samurai_up >= 1 && ctx.my_lp() - hurts >= 1500;
+        if choice.kind == ChoiceKind::SetMonster && (counted || stands) {
+            return Some(None);
+        }
         Some(match (choice.kind, code) {
             // Kageki's summon brings another Samurai from the hand.
             (ChoiceKind::NormalSummon, KAGEKI) if Self::small_samurai_in_hand(&ctx) => Some(2600.0),
@@ -381,12 +397,14 @@ impl Strategy for SixSamurai {
             (ChoiceKind::NormalSummon, KAGEMUSHA) if level3_up => Some(2400.0),
             (ChoiceKind::NormalSummon, ENISHI) if samurai_up >= 1 => Some(2200.0),
             (ChoiceKind::NormalSummon, HAND_OF_THE_SIX | MIZUHO) if samurai_up >= 1 => Some(1900.0),
+            (ChoiceKind::NormalSummon, KAGEKI) if stands => Some(1950.0),
             // Kizan and Grandmaster summon themselves beside another Samurai:
             // the Normal Summon goes to one that cannot.
             (ChoiceKind::NormalSummon, KIZAN | GRANDMASTER) if samurai_up >= 1 => None,
             (ChoiceKind::NormalSummon, KAGEMUSHA | SHIENS_SQUIRE)
                 if crate::tactics::synchro_with_tuner(self, &ctx, ctx.data(code).level).is_some() => Some(2500.0),
             (ChoiceKind::NormalSummon, SHIENS_SQUIRE) => None,
+            (ChoiceKind::NormalSummon, _) if counted => Some(1700.0 + attack as f64 / 10.0),
             _ => return None,
         })
     }
@@ -448,7 +466,7 @@ impl Strategy for SixSamurai {
                 // In each of their turns he may send one home: a monster of
                 // the Extra Deck is gone for good, another has cost them the
                 // Normal Summon.
-                _ if crate::trial::on("enishi-bounces") && !ctx.my_turn() => {
+                _ if !ctx.my_turn() => {
                     let extra = |c: &CardView| ctx.view_data(c).is(crate::cards::types::SYNCHRO) || ctx.view_data(c).is(crate::cards::types::FUSION);
                     let last = ctx.phase() == Some(crate::model::Phase::End);
                     let sent = ctx

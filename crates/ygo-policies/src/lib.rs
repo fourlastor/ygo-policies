@@ -1808,6 +1808,31 @@ mod tests {
         assert_eq!(crate::registry::create("six-samurai", db).unwrap().choose(&obs, &idle), 1);
     }
 
+    /// Beside another Samurai Kageki has 1,700 ATK; under Six Samurai United
+    /// every Samurai Summoned is a card.  Neither is Set.
+    #[test]
+    fn six_samurai_stand_up_where_it_counts() {
+        use crate::cards::types;
+        const KAGEKI: u32 = 2511717;
+        const SHINAI: u32 = 48505422;
+        const GRANDMASTER: u32 = 83039729;
+        const UNITED: u32 = 72345736;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(KAGEKI, 3, 200, 2000, 0x3d), creature(SHINAI, 3, 1500, 1500, 0x3d), creature(GRANDMASTER, 5, 2100, 800, 0x3d), printed(UNITED, types::SPELL | types::CONTINUOUS, 0)].into_iter().collect(),
+        ));
+        let idle = |code| decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SetMonster, code, 0), from_hand(ChoiceKind::NormalSummon, code, 0), choice(ChoiceKind::EndTurn)]);
+        let mut obs = observation();
+        obs.turn = 5;
+        obs.cards = vec![card(0, Location::Hand, 0, KAGEKI, false), monster(1, 0, None, Position::FACE_UP_ATTACK, 1800, 400)];
+        assert_eq!(crate::registry::create("six-samurai", db.clone()).unwrap().choose(&obs, &idle(KAGEKI)), 0);
+        obs.cards.push(monster(0, 0, Some(GRANDMASTER), Position::FACE_UP_ATTACK, 2100, 800));
+        assert_eq!(crate::registry::create("six-samurai", db.clone()).unwrap().choose(&obs, &idle(KAGEKI)), 1);
+        obs.cards = vec![card(0, Location::Hand, 0, SHINAI, false), monster(1, 0, None, Position::FACE_UP_ATTACK, 1800, 400)];
+        assert_eq!(crate::registry::create("six-samurai", db.clone()).unwrap().choose(&obs, &idle(SHINAI)), 0);
+        obs.cards.push(card(0, Location::SpellTrapZone, 0, UNITED, true));
+        assert_eq!(crate::registry::create("six-samurai", db).unwrap().choose(&obs, &idle(SHINAI)), 1);
+    }
+
     /// Venus and two Shine Balls stand: Earth is Trishula, before Hyperion.
     #[test]
     fn agents_complete_trishula() {

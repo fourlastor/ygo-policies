@@ -10,7 +10,7 @@ use crate::agent::{value, Hostile, Outcome, Response, Strategy, Turn};
 use crate::cards::races;
 use crate::ctx::Ctx;
 use crate::model::{CardView, Choice, ChoiceKind, Hint, Location, Member, Position};
-use crate::staples::{self, BOOK_OF_MOON, DARK_HOLE, MYSTICAL_SPACE_TYPHOON};
+use crate::staples::{self, BOOK_OF_MOON, DARK_HOLE, MONSTER_REBORN, MYSTICAL_SPACE_TYPHOON};
 
 pub const DECK: &str = "Blackwing Assassin";
 
@@ -245,6 +245,31 @@ impl Strategy for Blackwing {
                 }
             }
         }
+        // A monster none of ours beats, and a Tuner in the hand: Monster
+        // Reborn brings the Blackwing that makes the Synchro over it.
+        if crate::trial::on("reborn-partner") && !ctx.valley() && !ctx.wasted(MONSTER_REBORN) {
+            if let (Some(i), Some(wall)) = (t.activate(MONSTER_REBORN), outclassed(&ctx)) {
+                let tuners: Vec<u32> = t
+                    .choices()
+                    .filter(|(_, c)| c.kind == ChoiceKind::NormalSummon)
+                    .filter_map(|(_, c)| c.code())
+                    .map(|code| ctx.data(ctx.canonical(code)))
+                    .filter(|d| d.is_tuner() && d.tributes() == 0 && d.in_set(SET_BLACKWING))
+                    .map(|d| d.level)
+                    .collect();
+                let bodies = ctx.graveyard(ctx.me).into_iter().chain(ctx.graveyard(ctx.opp)).filter(|c| {
+                    let d = ctx.view_data(c);
+                    d.is_monster() && !d.is_tuner() && d.in_set(SET_BLACKWING)
+                });
+                let best = bodies
+                    .filter_map(|c| tuners.iter().filter_map(|l| synchro_attack(&ctx, ctx.view_data(c).level + l)).max().map(|a| (a, c.at)))
+                    .filter(|(a, _)| *a > wall)
+                    .max_by_key(|(a, _)| *a);
+                if let Some((_, at)) = best {
+                    return t.pick_targeting(i, vec![at]);
+                }
+            }
+        }
         let whirlwind_up = ctx.face_up_on_field(ctx.me, BLACK_WHIRLWIND);
         if !whirlwind_up && t.has(ChoiceKind::NormalSummon) {
             if let Some(i) = t.activate_from(BLACK_WHIRLWIND, Location::Hand) {
@@ -330,7 +355,7 @@ impl Strategy for Blackwing {
             match choice.kind {
                 ChoiceKind::NormalSummon if ctx.main1() && t.has(ChoiceKind::EnterBattle) && prey.map_or(false, |p| p >= 1500 && ours <= p) => return Some(Some(2350.0)),
                 ChoiceKind::NormalSummon if partner && ctx.opp_best_attack() >= ctx.my_best_attack() && ctx.opp_best_attack() > 0 => return Some(Some(2250.0)),
-                ChoiceKind::SetMonster if !pays && crate::tactics::idle_body(&ctx, data.defense) => return Some(None),
+                ChoiceKind::SetMonster if !pays && (crate::tactics::idle_body(&ctx, data.defense) || crate::trial::on("jin-held") && afford(&ctx, 3000)) => return Some(None),
                 _ => {}
             }
         }
@@ -348,6 +373,16 @@ impl Strategy for Blackwing {
                 let d = ctx.view_data(c);
                 d.is_monster() && !ctx.is(c, BLIZZARD) && !ctx.is(c, KALUT) && (d.level <= 4 || mine.is_empty() && !ctx.monsters(ctx.opp).is_empty())
             });
+            // Unless he makes the Synchro over a monster none of ours beats.
+            let over = crate::trial::on("blizzard-partner") && choice.kind == ChoiceKind::NormalSummon && outclassed(&ctx).map_or(false, |wall| {
+                mine.iter().any(|c| {
+                    let d = ctx.view_data(c);
+                    c.position.face_up && !d.is_tuner() && d.in_set(SET_BLACKWING) && synchro_attack(&ctx, c.level + data.level).map_or(false, |a| a > wall)
+                })
+            });
+            if over {
+                return Some(Some(2400.0));
+            }
             if !mine.is_empty() || other {
                 return Some(None);
             }
@@ -621,4 +656,27 @@ impl Strategy for Blackwing {
         let data = t.ctx.data(code);
         Some(data.is_trap() || code == BOOK_OF_MOON || code == MYSTICAL_SPACE_TYPHOON)
     }
+}
+
+/// The battle worth of their best monster, where none of ours beats it.
+fn outclassed(ctx: &Ctx) -> Option<i32> {
+    let wall = ctx.monsters(ctx.opp).iter().filter(|c| c.position.face_up).map(|c| ctx.battle_stat(c)).max()?;
+    (wall >= ctx.my_best_attack()).then_some(wall)
+}
+
+/// The largest ATK a Synchro Monster of this Level has in our Extra Deck.
+fn synchro_attack(ctx: &Ctx, level: u32) -> Option<i32> {
+    ctx.pile(ctx.me, Location::Extra)
+        .into_iter()
+        .filter_map(|c| c.code)
+        .map(|code| ctx.data(code))
+        .filter(|d| d.is(crate::cards::types::SYNCHRO) && d.level == level)
+        .map(|d| d.attack)
+        .max()
+}
+
+/// Do their attacks leave us this many Life Points with nobody before us?
+fn afford(ctx: &Ctx, left: i32) -> bool {
+    let coming: i32 = ctx.monsters(ctx.opp).iter().map(|c| if c.position.face_up { c.attack.max(0) } else { 1000 }).sum();
+    ctx.my_lp() - coming >= left
 }
