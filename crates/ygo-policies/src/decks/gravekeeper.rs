@@ -158,7 +158,7 @@ impl Strategy for Gravekeeper {
         // Use our Normal Summon before Royal Tribute discards the last
         // monster in our hand. Only their public hand size is consulted.
         let our_monsters = ctx.hand().iter().filter(|c| ctx.view_data(c).is_monster()).count();
-        if crate::trial::on("tribute-more") && our_monsters == 0 && ctx.hand_size(ctx.opp) >= 2 {
+        if our_monsters == 0 && ctx.hand_size(ctx.opp) >= 2 {
             if let Some(i) = t.activate(ROYAL_TRIBUTE) {
                 return t.pick(i);
             }
@@ -171,8 +171,8 @@ impl Strategy for Gravekeeper {
         // Descendant: a spent Gravekeeper for their best card.  Before the
         // battle that is the monster none of ours beats: for the rest the
         // comrade attacks first, and pays when he has.
-        let ahead = crate::trial::on("descendant-fights") && ctx.main1() && t.has(ChoiceKind::EnterBattle);
-        let few = crate::trial::on("descendant-fights") && !ahead
+        let ahead = ctx.main1() && t.has(ChoiceKind::EnterBattle);
+        let few = !ahead
             && ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).count() < 3
             && !ctx.hand().iter().any(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).tributes() == 0);
         if let Some(i) = t.activate_from(DESCENDANT, Location::MonsterZone) {
@@ -212,6 +212,14 @@ impl Strategy for Gravekeeper {
         None
     }
 
+    fn patient(&self) -> bool {
+        true
+    }
+
+    fn duality_by_need(&self) -> bool {
+        true
+    }
+
     fn summon_score(&self, t: &Turn, choice: &Choice) -> Option<Option<f64>> {
         let ctx = t.ctx;
         let code = ctx.canonical(choice.code()?);
@@ -219,7 +227,7 @@ impl Strategy for Gravekeeper {
         let revive = ctx.graveyard(ctx.me).iter().any(|c| Self::is_gravekeeper(&ctx, c) && ctx.view_data(c).attack >= 1500);
         // What beats nothing now and falls to what stands there waits
         // face-down: an unknown card, that costs no Life Points when it goes.
-        if crate::trial::on("grave-hides") && !matches!(code, SPY | GUARD | VISIONARY | COMMANDANT) && ctx.data(code).in_set(SET_GRAVEKEEPER) {
+        if !matches!(code, SPY | GUARD | VISIONARY | COMMANDANT) && ctx.data(code).in_set(SET_GRAVEKEEPER) {
             let d = ctx.data(code);
             let attack = d.attack + Self::bonus(&ctx);
             let theirs = ctx.monsters(ctx.opp);
@@ -245,7 +253,7 @@ impl Strategy for Gravekeeper {
             (ChoiceKind::NormalSummon, VISIONARY) if ctx.monsters(ctx.me).iter().any(|c| Self::is_gravekeeper(&ctx, c)) => Some(2800.0),
             // Spy Set before anything else when there is nothing to attack:
             // he stands 2,000 or 2,500 DEF, and turned up he is two.
-            (ChoiceKind::SetMonster, SPY) if crate::trial::on("spy-first") && !Self::good_attack(t) => Some(2700.0),
+            (ChoiceKind::SetMonster, SPY) if !Self::good_attack(t) => Some(2700.0),
             // Spy's Flip Summon is a second Gravekeeper.
             (ChoiceKind::SetMonster, SPY) => Some(2100.0),
             (ChoiceKind::SetMonster, GUARD) if !ctx.monsters(ctx.opp).is_empty() => Some(1700.0),

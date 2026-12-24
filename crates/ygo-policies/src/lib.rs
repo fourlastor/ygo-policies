@@ -1591,6 +1591,36 @@ mod tests {
         assert_eq!(chosen(vec![monster(0, 0, Some(2), Position::FACE_UP_ATTACK, 1900, 1000)]), ChoiceKind::Pass);
     }
 
+    /// Nothing to attack: Spy goes face-down before Assailant stands up.  And
+    /// Bottomless Trap Hole waits for what does not come back by itself.
+    #[test]
+    fn gravekeepers_hide_and_wait() {
+        use crate::cards::types;
+        use crate::staples::BOTTOMLESS_TRAP_HOLE;
+        const SPY: u32 = 24317029;
+        const ASSAILANT: u32 = 25262697;
+        const SURVIVOR: u32 = 48092532;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(SPY, 4, 1200, 2000, 0x2e), creature(ASSAILANT, 4, 1500, 1500, 0x2e), creature(1, 7, 2500, 2400, 0), creature(2, 4, 1800, 200, 0), creature(SURVIVOR, 4, 1800, 200, 0), printed(BOTTOMLESS_TRAP_HOLE, types::TRAP, 0)].into_iter().collect(),
+        ));
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, ASSAILANT, false), card(0, Location::Hand, 1, SPY, false), monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 2500, 2400)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, ASSAILANT, 0), from_hand(ChoiceKind::SetMonster, SPY, 1), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("gravekeeper", db.clone()).unwrap().choose(&obs, &idle), 1);
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(BOTTOMLESS_TRAP_HOLE, Location::SpellTrapZone, 0), choice(ChoiceKind::Pass)]);
+        let chosen = |code: u32| {
+            let mut obs = observation();
+            (obs.turn, obs.turn_player) = (4, Some(1));
+            let summoned = monster(1, 0, Some(code), Position::FACE_UP_ATTACK, 1800, 200);
+            obs.event_cards = vec![(summoned.at, summoned.code)];
+            obs.cards = vec![card(0, Location::SpellTrapZone, 0, BOTTOMLESS_TRAP_HOLE, false), monster(0, 0, Some(SPY), Position::FACE_UP_DEFENSE, 1200, 2000), summoned];
+            window.choices[crate::registry::create("gravekeeper", db.clone()).unwrap().choose(&obs, &window)].kind
+        };
+        assert_eq!(chosen(2), ChoiceKind::Activate);
+        assert_eq!(chosen(SURVIVOR), ChoiceKind::Pass);
+    }
+
     /// Under Necrovalley nothing leaves a Graveyard: Monster Reborn waits.
     #[test]
     fn nothing_is_revived_under_necrovalley() {

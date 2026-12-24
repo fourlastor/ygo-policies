@@ -308,15 +308,6 @@ impl Strategy for SixSamurai {
         None
     }
 
-    fn brings_back(&self, ctx: &Ctx, code: u32, card: &CardView) -> Option<usize> {
-        let many = match code {
-            RETURN_OF_THE_SIX => 1,
-            DOUBLE_EDGED_SWORD => 2,
-            _ => return None,
-        };
-        (card.at.controller == ctx.me && Self::is_samurai(ctx, card)).then_some(many)
-    }
-
     fn main_phase_late(&mut self, t: &mut Turn) -> Option<usize> {
         // United with its one counter and no Samurai to give it another: a
         // card now, before their removal takes it.

@@ -182,7 +182,7 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
             let outclassed = ctx.opp_best_attack() > ctx.my_best_attack();
             // One Set monster, and nothing in our hand to attack for it: it
             // would be a card for a card, and theirs the next move.
-            let lone_set = crate::trial::on("hole-set") && opp_monsters.len() == 1 && !opp_monsters[0].known() && {
+            let lone_set = (s.patient() || crate::trial::on("hole-set")) && opp_monsters.len() == 1 && !opp_monsters[0].known() && {
                 let ready: i32 = my_monsters.iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
                 let next = t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.data(c).attack).max().unwrap_or(0);
                 !ctx.main1() || ready + next < 1500
@@ -786,7 +786,7 @@ const HOLDS_AN_ATTACKER: &[u32] = &[BOOK_OF_MOON, ENEMY_CONTROLLER];
 /// not what something else of ours takes for nothing.  All of it gives way
 /// when the duel is at stake.
 fn not_worth_it<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
-    use crate::trial::on;
+    let on = |name: &str| s.patient() || crate::trial::on(name);
     let ctx = t.ctx;
     // A monster being Summoned.
     if matches!(code, TRAP_HOLE | BOTTOMLESS_TRAP_HOLE | TORRENTIAL_TRIBUTE) {
