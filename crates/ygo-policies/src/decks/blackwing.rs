@@ -402,6 +402,41 @@ impl Strategy for Blackwing {
                 }
             }
         }
+        // A Winged Beast of ours they are about to take pays for it: two of
+        // their cards for one that was gone anyway.
+        if code == ICARUS_ATTACK {
+            if let Hostile::Link(link) = t.hostile_top() {
+                let doomed = ctx
+                    .monsters(ctx.me)
+                    .into_iter()
+                    .filter(|c| ctx.view_data(c).race & races::WINGED_BEAST != 0 && staples::doomed(&ctx, link, c.at))
+                    .max_by_key(|c| value(self, &ctx, None, Some(c)));
+                let targets: Vec<_> = Self::icarus_targets(&ctx).into_iter().filter(|c| c.at != link.source || link.source.location == Location::MonsterZone).take(2).collect();
+                if let (Some(doomed), 2) = (doomed, targets.len()) {
+                    return Some(Response::targeting(72.0, vec![doomed.at, targets[0].at, targets[1].at]));
+                }
+            }
+        }
+        // On their turn, at the monster that has just arrived, before it does
+        // its work: when the two best of theirs are worth more than the card
+        // and its Tribute.
+        if code == ICARUS_ATTACK && !ctx.my_turn() && matches!(t.hostile_top(), Hostile::No) {
+            if let Some((summoned, _)) = staples::opponent_summoning(&ctx) {
+                let targets = Self::icarus_targets(&ctx);
+                let cheapest = ctx
+                    .monsters(ctx.me)
+                    .into_iter()
+                    .filter(|c| ctx.view_data(c).race & races::WINGED_BEAST != 0)
+                    .map(|c| value(self, &ctx, None, Some(c)))
+                    .min();
+                let pressure: i32 = targets.iter().take(2).map(|c| ctx.threat(c)).sum();
+                if let Some(cheapest) = cheapest {
+                    if targets.len() >= 2 && ctx.threat(summoned) >= 2400 && pressure >= cheapest + 1650 {
+                        return Some(Response::targeting(68.0, targets.iter().take(2).map(|c| c.at).collect()));
+                    }
+                }
+            }
+        }
         Some(match code {
             ICARUS_ATTACK => {
                 let targets = Self::icarus_targets(&ctx);

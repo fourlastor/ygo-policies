@@ -13,7 +13,7 @@
 use crate::agent::{value, Response, Strategy, Turn};
 use crate::cards::races;
 use crate::ctx::Ctx;
-use crate::model::{CardView, Choice, ChoiceKind, Hint, Location, Member};
+use crate::model::{CardView, Choice, ChoiceKind, DecisionKind, Hint, Location, Member};
 
 pub const DECK: &str = "Machina Gadgets";
 
@@ -84,6 +84,47 @@ impl Strategy for Machina {
                 }
             }
         }
+        // A Union rides a better Machine when the attacks are done: it falls
+        // in its place, and is no target of its own.
+        // (A window of a chain in Main Phase 1 offers no Battle Phase either.)
+        let attacks_done = t.decision.kind == DecisionKind::Idle && (!ctx.main1() || !t.has(ChoiceKind::EnterBattle));
+        if crate::trial::on("gearframe-equips") && attacks_done {
+            for union in [MACHINA_GEARFRAME, MACHINA_PEACEKEEPER] {
+                let Some(i) = t.activate_from(union, Location::MonsterZone) else { continue };
+                let rider = t.choice(i).at();
+                let holder = ctx
+                    .monsters(ctx.me)
+                    .into_iter()
+                    .filter(|c| c.position.face_up && Self::is_machine(&ctx, c) && Some(c.at) != rider)
+                    .max_by_key(|c| (value(self, &ctx, None, Some(c)), c.attack));
+                if let Some(holder) = holder {
+                    return t.pick_targeting(i, vec![holder.at]);
+                }
+            }
+        }
+        // And gets off to attack when there is something to win.
+        if crate::trial::on("gearframe-returns") && ctx.main1() && t.has(ChoiceKind::EnterBattle) {
+            let theirs = ctx.monsters(ctx.opp);
+            let ours = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).count();
+            let prey = theirs.iter().filter(|c| c.known() && ctx.battle_stat(c) < 1800).count();
+            if ctx.attack_locks().is_empty() && (theirs.is_empty() || (prey > 0 && theirs.len() <= ours)) {
+                if let Some(i) = t.activate_from(MACHINA_GEARFRAME, Location::SpellTrapZone) {
+                    return t.pick(i);
+                }
+            }
+        }
+        // Or through what stands before them.
+        if crate::trial::on("limiter-through") && ctx.main1() && t.has(ChoiceKind::EnterBattle) && !ctx.monsters(ctx.opp).is_empty() {
+            let doubled: Vec<CardView> = crate::lethal::attackers(&ctx)
+                .into_iter()
+                .map(|c| if Self::is_machine(&ctx, &c) { CardView { attack: 2 * c.attack, ..c } } else { c })
+                .collect();
+            if crate::lethal::blows(&ctx, &doubled, &[]).is_some() {
+                if let Some(i) = t.activate(LIMITER_REMOVAL) {
+                    return t.pick(i);
+                }
+            }
+        }
         None
     }
 
@@ -125,6 +166,22 @@ impl Strategy for Machina {
         Some(match code {
             // Equipped, the unions' other effect would unequip them.
             MACHINA_GEARFRAME | MACHINA_PEACEKEEPER if choice.at().map_or(false, |a| a.location == Location::SpellTrapZone) => Response::no(),
+            // Our only Machine, about to be lost in battle, takes its attacker
+            // with it: doubled it would be gone at the end of the turn as well.
+            LIMITER_REMOVAL if crate::trial::on("limiter-doomed") => match ctx.incoming_attack() {
+                Some((attacker, Some(target)))
+                    if Self::is_machine(&ctx, target)
+                        && target.position.face_up
+                        && target.position.attack
+                        && ctx.attack_hurts(attacker, Some(target))
+                        && 2 * target.attack > attacker.attack
+                        && ctx.threat(attacker) >= 2000
+                        && ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up && Self::is_machine(&ctx, c)).count() == 1 =>
+                {
+                    Response::new(58.0)
+                }
+                _ => Response::no(),
+            },
             LIMITER_REMOVAL => Response::no(),
             _ => return None,
         })

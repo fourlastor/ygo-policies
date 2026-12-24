@@ -45,6 +45,14 @@ impl MacroDd {
             .filter(|c| ctx.can_attack(c))
             .map(|c| c.attack)
             .sum();
+        // With a Monarch in the hand and nothing to Tribute, what returns pays
+        // for it, and a Survivor or a Scout Plane that returns stays: banished
+        // in the End Phase, it comes back once more.
+        let stay = ctx.banished(ctx.me).iter().filter(|c| ctx.is(c, SURVIVOR) || ctx.is(c, SCOUT)).count();
+        let monarch = !ctx.obs.summon_used && (ctx.in_hand(CAIUS) || ctx.in_hand(RAIZA));
+        if crate::trial::on("return-monarch") && ctx.monsters(ctx.me).is_empty() && ctx.my_lp() >= 1500 && !attacks.is_empty() && (monarch || stay >= 2) {
+            return true;
+        }
         (damage + ours >= ctx.opp_lp() && ctx.monsters(ctx.opp).is_empty())
             || (attacks
                 .iter()
@@ -230,6 +238,11 @@ impl Strategy for MacroDd {
     }
 
     fn position(&self, t: &Turn, code: u32) -> Option<Position> {
+        // Back in the End Phase, Survivor stands before weaker attackers in
+        // Attack Position; in Defense Position everything beats it.
+        if crate::trial::on("survivor-attacks") && t.ctx.canonical(code) == SURVIVOR && t.ctx.phase() == Some(Phase::End) && t.ctx.opp_best_attack() <= 1800 {
+            return Some(Position::FACE_UP_ATTACK);
+        }
         if matches!(t.ctx.canonical(code), SURVIVOR | SCOUT) && t.ctx.phase() == Some(Phase::End) {
             Some(Position::FACE_UP_DEFENSE)
         } else {

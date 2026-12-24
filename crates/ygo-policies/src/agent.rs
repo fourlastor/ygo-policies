@@ -454,6 +454,18 @@ impl<S: Strategy> Agent<S> {
             self.memory.intent.clear();
             self.memory.chain_mark = None;
         }
+        // A forced effect asks for its target without having been answered
+        // for: what we meant for the card before it is not meant for this one.
+        if matches!(decision.kind, DecisionKind::SelectCards | DecisionKind::SelectToggle | DecisionKind::SelectSum) {
+            if let Some(link) = obs.chain.last().filter(|link| link.controller == obs.me) {
+                let ctx = Ctx::new(obs, self.db.as_ref());
+                let code = ctx.canonical(link.code);
+                if self.memory.last_activated.map(|c| ctx.canonical(c)) != Some(code) {
+                    self.memory.intent.clear();
+                    self.memory.last_activated = Some(link.code);
+                }
+            }
+        }
     }
 }
 
@@ -534,7 +546,56 @@ pub fn value<S: Strategy + ?Sized>(s: &S, ctx: &Ctx, code: Option<u32>, view: Op
 
 // ---- Main Phase --------------------------------------------------------------
 
+/// Shi En negates the first Spell or Trap we activate each turn: of two or
+/// more the cheapest goes first, so that the others work.  With one alone
+/// nothing is sent ([`lost_first`]).
+fn bait<S: Strategy>(s: &S, t: &mut Turn) -> Option<usize> {
+    if !crate::trial::on("bait") || !t.ctx.first_is_lost(&t.memory.activated) {
+        return None;
+    }
+    let ctx = t.ctx;
+    let mut spells: Vec<(i32, usize, u32)> = t
+        .choices()
+        .filter(|(i, c)| c.kind == ChoiceKind::Activate && t.fresh(*i))
+        .filter_map(|(i, c)| c.code().map(|code| (i, ctx.canonical(code), c.at())))
+        .filter(|(_, code, at)| {
+            let data = ctx.data(*code);
+            // A card already face-up is no activation of a card.
+            let played = at.and_then(|at| ctx.card(at)).map_or(true, |v| v.at.location == Location::Hand || !v.position.face_up);
+            played && (data.is_spell() || data.is_trap()) && s.allow_staple(t, *code)
+        })
+        .map(|(i, code, _)| (value(s, &ctx, Some(code), None), i, code))
+        .collect();
+    spells.sort_unstable();
+    let ((least, i, code), (most, _, _)) = (*spells.first()?, *spells.last()?);
+    if most < 1300 || least + 200 > most {
+        return None;
+    }
+    let shi_en: Vec<CardRef> = ctx.monsters(ctx.opp).into_iter().filter(|c| c.position.face_up).max_by_key(|c| ctx.threat(c)).map(|c| c.at).into_iter().collect();
+    let targets = if code == staples::MYSTICAL_SPACE_TYPHOON { ctx.spell_traps(ctx.opp).into_iter().max_by_key(|c| ctx.threat(c)).map(|c| c.at).into_iter().collect() } else { shi_en };
+    if code == staples::MYSTICAL_SPACE_TYPHOON && targets.is_empty() {
+        return None;
+    }
+    t.pick_targeting(i, targets)
+}
+
+/// The one Spell or Trap we would send is negated by Shi En: it is kept,
+/// unless it is worth little.
+fn lost_first(t: &Turn, code: u32, worth: i32) -> bool {
+    let data = t.ctx.data(code);
+    crate::trial::on("bait") && (data.is_spell() || data.is_trap()) && worth >= 1300 && t.ctx.first_is_lost(&t.memory.activated)
+}
+
 fn idle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
+    // Nothing else comes before the battle that ends the duel.
+    if crate::trial::on("lethal") {
+        if let Some(i) = crate::lethal::idle(s, t) {
+            return Some(i);
+        }
+    }
+    if let Some(i) = bait(s, t) {
+        return Some(i);
+    }
     if tactics::lethal_on_board(t) {
         // Clear their backrow and add a free attacker, then swing.
         if let Some(i) = staples::clear_backrow(s, t) {
@@ -551,11 +612,25 @@ fn idle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
             return t.pick(i);
         }
     }
+    // Their Set cards go before we commit anything to them.
+    if crate::trial::on("clear-first") {
+        if let Some(i) = staples::clear_backrow(s, t) {
+            return Some(i);
+        }
+    }
+    let kept = |s: &S, t: &Turn, i: usize| {
+        let c = t.choice(i);
+        c.kind == ChoiceKind::Activate && c.code().map_or(false, |code| lost_first(t, t.ctx.canonical(code), value(s, &t.ctx, Some(code), None)))
+    };
     if let Some(i) = s.main_phase(t).filter(|i| !wasted(t, *i)) {
-        return Some(i);
+        if !kept(s, t, i) {
+            return Some(i);
+        }
     }
     if let Some(i) = staples::main_phase(s, t) {
-        return Some(i);
+        if !kept(s, t, i) {
+            return Some(i);
+        }
     }
     if let Some(i) = tactics::normal_summon(s, t) {
         return t.pick(i);
@@ -612,6 +687,11 @@ fn wasted(t: &Turn, index: usize) -> bool {
 // ---- Battle Phase ------------------------------------------------------------
 
 fn battle<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
+    if crate::trial::on("lethal") {
+        if let Some(i) = crate::lethal::battle(t) {
+            return Some(i);
+        }
+    }
     if let Some(i) = s.battle(t) {
         return Some(i);
     }
@@ -657,6 +737,7 @@ fn chain<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
     }
     let own_top = t.own_top();
     let mut best: Option<(f64, usize, Vec<CardRef>)> = None;
+    let mut wanted: Vec<(i32, u32, f64, usize, Vec<CardRef>)> = Vec::new();
     for (i, choice) in t.choices() {
         if choice.kind != ChoiceKind::Activate || (!t.fresh(i) && !s.allow_repeated_chain(t, i)) {
             continue;
@@ -672,8 +753,29 @@ fn chain<S: Strategy>(s: &mut S, t: &mut Turn) -> Option<usize> {
                 .unwrap_or_else(|| if ignition { Response::no() } else { default_trigger(t, choice) })
         };
         let threshold = if own_top { CHAIN_ON_OWN_LINK } else { 0.0 };
+        if response.score > threshold {
+            let code = choice.code().map(|c| t.ctx.canonical(c)).unwrap_or(0);
+            wanted.push((value(s, &t.ctx, Some(code), None), code, response.score, i, response.intent.clone()));
+        }
         if response.score > threshold && best.as_ref().map_or(true, |b| response.score > b.0) {
             best = Some((response.score, i, response.intent));
+        }
+    }
+    // Shi En takes the first Spell or Trap of the turn: the cheapest answer
+    // goes first, and one alone waits while the duel can.
+    if crate::trial::on("bait") && t.ctx.first_is_lost(&t.memory.activated) {
+        let spell = |code: u32| t.ctx.data(code).is_spell() || t.ctx.data(code).is_trap();
+        let first_is_spell = best.as_ref().map_or(false, |(_, i, _)| t.choice(*i).code().map_or(false, spell));
+        if first_is_spell {
+            wanted.retain(|w| spell(w.1));
+            wanted.sort_by_key(|w| w.0);
+            let incoming = t.ctx.incoming_attack().map(|(a, _)| a);
+            if wanted.len() >= 2 {
+                let (_, _, score, i, intent) = wanted.swap_remove(0);
+                best = Some((score, i, intent));
+            } else if t.ctx.set_backrow(t.ctx.me).len() <= 1 && !staples::at_stake(&t.ctx, incoming) {
+                best = None;
+            }
         }
     }
     if let Some((_, i, intent)) = best {
@@ -717,6 +819,16 @@ fn position<S: Strategy>(s: &S, t: &Turn) -> Option<usize> {
     let ctx = t.ctx;
     let preferred = s.position(t, code).unwrap_or_else(|| {
         let data = ctx.data(code);
+        // A small monster in Attack Position does little this turn, and lets
+        // their attackers through next turn: it stands in Defense Position
+        // unless its attack ends the duel.
+        if crate::trial::on("weak-defends") && data.attack < 1000 && data.attack <= data.defense {
+            let ours: i32 = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack.max(0)).sum();
+            let ends = ctx.my_turn() && ctx.main1() && ctx.monsters(ctx.opp).is_empty() && ours + data.attack >= ctx.opp_lp();
+            if !ends {
+                return Position::FACE_UP_DEFENSE;
+            }
+        }
         if data.attack >= ctx.opp_best_attack() || ctx.monsters(ctx.opp).is_empty() {
             Position::FACE_UP_ATTACK
         } else if data.defense > data.attack {
@@ -757,6 +869,15 @@ pub fn member_score<S: Strategy + ?Sized>(s: &S, t: &Turn, member: &Member) -> f
             if !ctx.reaches(v, by, aimed, hint == Hint::Destroy) {
                 return -1.0;
             }
+        }
+    }
+    if crate::trial::on("duality-needs")
+        && hint == Hint::AddToHand
+        && member.at.location == Location::Deck
+        && t.memory.last_activated.map(|c| ctx.canonical(c)) == Some(staples::POT_OF_DUALITY)
+    {
+        if let Some(code) = member.code {
+            return staples::needed(s, t, ctx.canonical(code));
         }
     }
     if let Some(score) = s.select(t, member) {

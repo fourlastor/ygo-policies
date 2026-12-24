@@ -222,6 +222,19 @@ impl Strategy for SixSamurai {
         let code = ctx.canonical(choice.code()?);
         let samurai_up = Self::samurai_up(&ctx);
         let level3_up = ctx.monsters(ctx.me).iter().any(|c| c.position.face_up && Self::is_samurai(&ctx, c) && c.level == 3);
+        // Kizan and Grandmaster come by themselves once another Samurai
+        // stands: the Normal Summon goes to one that does not.
+        if crate::trial::on("kizan-free") && choice.kind == ChoiceKind::NormalSummon && samurai_up == 0 {
+            let free = [KIZAN, GRANDMASTER].into_iter().any(|c| ctx.in_hand(c) && c != code);
+            let other = ctx.hand().iter().any(|c| Self::is_samurai(&ctx, c) && ctx.view_data(c).tributes() == 0 && !ctx.is(c, KIZAN) && !ctx.is(c, GRANDMASTER) && !ctx.is(c, SHIENS_SQUIRE) && !ctx.is(c, ENISHI_CHANCELLOR));
+            let d = ctx.data(code);
+            if free && !matches!(code, KIZAN | GRANDMASTER | SHIENS_SQUIRE | KAGEKI) && d.is_monster() && d.in_set(SET_SIX_SAMURAI) && d.tributes() == 0 {
+                return Some(Some(2250.0 + d.attack as f64 / 10.0));
+            }
+            if matches!(code, KIZAN | GRANDMASTER) && other {
+                return Some(Some(1500.0));
+            }
+        }
         Some(match (choice.kind, code) {
             // Kageki's summon brings another Samurai from the hand.
             (ChoiceKind::NormalSummon, KAGEKI) if Self::small_samurai_in_hand(&ctx) => Some(2600.0),
@@ -283,6 +296,25 @@ impl Strategy for SixSamurai {
                 let (ours, theirs) = if attacker.at.controller == ctx.me { (attacker, target) } else { (target, attacker) };
                 let loses = if ours.position.attack { ours.attack <= ctx.battle_stat(theirs) } else { false };
                 if Self::is_samurai(&ctx, ours) && loses && value(self, &ctx, None, Some(ours)) >= 1800 { Response::new(50.0) } else { Response::no() }
+            }
+            // On the chain: a Samurai about to be lost pays for a better one,
+            // or as good, from either Graveyard.
+            CUNNING => {
+                let in_battle = incoming.filter(|(attacker, target)| ctx.attack_hurts(attacker, *target)).and_then(|(_, target)| target);
+                let lost = match hostile {
+                    crate::agent::Hostile::Link(link) => ctx.monsters(ctx.me).into_iter().filter(|c| crate::staples::doomed(&ctx, link, c.at)).max_by_key(|c| value(self, &ctx, None, Some(c))),
+                    _ => in_battle,
+                };
+                let prize = ctx
+                    .graveyard(ctx.me)
+                    .into_iter()
+                    .chain(ctx.graveyard(ctx.opp))
+                    .filter(|c| Self::is_samurai(&ctx, c))
+                    .max_by_key(|c| value(self, &ctx, None, Some(c)));
+                match (lost.filter(|c| c.position.face_up && Self::is_samurai(&ctx, c)), prize) {
+                    (Some(lost), Some(prize)) if value(self, &ctx, None, Some(prize)) >= 1600 => Response::targeting(65.0, vec![lost.at, prize.at]),
+                    _ => Response::no(),
+                }
             }
             // Free bodies (they die in the End Phase): a blocker, or Synchro material.
             RETURN_OF_THE_SIX | DOUBLE_EDGED_SWORD => {

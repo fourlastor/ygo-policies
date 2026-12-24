@@ -16,7 +16,9 @@ pub mod ctx;
 pub mod decks;
 pub mod generic;
 pub mod knowledge;
+pub mod lethal;
 pub mod model;
+pub mod projection;
 pub mod staples;
 pub mod tactics;
 pub mod trial;
@@ -1439,6 +1441,190 @@ mod tests {
         assert_eq!(chosen(&board(Phase::End, MYSTICAL_SPACE_TYPHOON, vec![roar])), None);
         // Heavy Storm takes both: Icarus Attack first.
         assert_eq!(chosen(&board(Phase::Main1, HEAVY_STORM, vec![])), Some(ICARUS_ATTACK));
+    }
+
+    /// A Winged Beast of ours that their removal is about to take pays for
+    /// Icarus Attack: two of their cards for one that was gone anyway.
+    #[test]
+    fn blackwing_pays_icarus_with_a_monster_about_to_be_lost() {
+        use crate::cards::{races, types};
+        use crate::staples::{MYSTICAL_SPACE_TYPHOON, SMASHING_GROUND};
+        const ICARUS_ATTACK: u32 = 53567095;
+        const SHURA: u32 = 58820853;
+        const BRIONAC: u32 = 50321796;
+        const CHAOS_SORCERER: u32 = 9596126;
+        let (shura, mut bird) = creature(SHURA, 4, 1800, 1200, 0x33);
+        bird.race = races::WINGED_BEAST;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [
+                (shura, bird),
+                creature(CHAOS_SORCERER, 6, 2300, 2000, 0),
+                creature(BRIONAC, 6, 2300, 1400, 0),
+                creature(1, 4, 1500, 1000, 0),
+                printed(ICARUS_ATTACK, types::TRAP, 0),
+                printed(MYSTICAL_SPACE_TYPHOON, types::SPELL | types::QUICKPLAY, 0),
+                printed(SMASHING_GROUND, types::SPELL, 0),
+            ]
+            .into_iter()
+            .collect(),
+        ));
+        let ours = CardRef { controller: 0, location: Location::MonsterZone, sequence: 0 };
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(ICARUS_ATTACK, Location::SpellTrapZone, 0), choice(ChoiceKind::Pass)]);
+        let chosen = |theirs: u32, attack: i32, targets: Vec<CardRef>| {
+            let mut obs = observation();
+            (obs.turn, obs.turn_player) = (4, Some(1));
+            obs.cards = vec![
+                card(0, Location::SpellTrapZone, 0, ICARUS_ATTACK, false),
+                monster(0, 0, Some(SHURA), Position::FACE_UP_ATTACK, 1800, 1200),
+                monster(1, 0, Some(theirs), Position::FACE_UP_ATTACK, attack, 1000),
+                CardView { code: None, ..card(1, Location::SpellTrapZone, 1, 0, false) },
+            ];
+            obs.chain = vec![ChainLink { code: theirs, controller: 1, source: CardRef { controller: 1, ..ours }, targets }];
+            window.choices[crate::registry::create("blackwing", db.clone()).unwrap().choose(&obs, &window)].kind
+        };
+        assert_eq!(chosen(CHAOS_SORCERER, 2300, vec![ours]), ChoiceKind::Activate);
+        assert_eq!(chosen(1, 1500, vec![]), ChoiceKind::Pass, "nothing of ours is lost");
+    }
+
+    /// Face-down, our monster is out of reach of a trap for the one just
+    /// Summoned: Book of Moon saves one that is worth the card.
+    #[test]
+    fn book_of_moon_saves_our_monster_from_a_trap() {
+        use crate::cards::types;
+        use crate::staples::{BOOK_OF_MOON, BOTTOMLESS_TRAP_HOLE};
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(1, 6, 2400, 1000, 0), creature(2, 4, 1600, 1000, 0), printed(BOOK_OF_MOON, types::SPELL | types::QUICKPLAY, 0), printed(BOTTOMLESS_TRAP_HOLE, types::TRAP, 0)].into_iter().collect(),
+        ));
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(BOOK_OF_MOON, Location::Hand, 0), choice(ChoiceKind::Pass)]);
+        let chosen = |code: u32, attack: i32| {
+            let mut obs = observation();
+            obs.turn = 3;
+            obs.cards = vec![card(0, Location::Hand, 0, BOOK_OF_MOON, false), monster(0, 0, Some(code), Position::FACE_UP_ATTACK, attack, 1000), card(1, Location::SpellTrapZone, 0, BOTTOMLESS_TRAP_HOLE, true)];
+            obs.event_cards = vec![(CardRef { controller: 0, location: Location::MonsterZone, sequence: 0 }, Some(code))];
+            obs.chain = vec![ChainLink { code: BOTTOMLESS_TRAP_HOLE, controller: 1, source: CardRef { controller: 1, location: Location::SpellTrapZone, sequence: 0 }, targets: Vec::new() }];
+            window.choices[crate::registry::create("machina", db.clone()).unwrap().choose(&obs, &window)].kind
+        };
+        assert_eq!(chosen(1, 2400), ChoiceKind::Activate);
+        assert_eq!(chosen(2, 1600), ChoiceKind::Pass, "worth less than the card");
+    }
+
+    /// Half our Life Points is a fair price for the attack that wins.
+    #[test]
+    fn solemn_judgment_clears_the_way_for_the_last_attack() {
+        use crate::cards::types;
+        use crate::staples::{MIRROR_FORCE, SOLEMN_JUDGMENT};
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(1, 4, 1800, 1000, 0), printed(SOLEMN_JUDGMENT, types::TRAP, 0), printed(MIRROR_FORCE, types::TRAP, 0)].into_iter().collect()));
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(SOLEMN_JUDGMENT, Location::SpellTrapZone, 0), choice(ChoiceKind::Pass)]);
+        let chosen = |theirs: i32| {
+            let mut obs = observation();
+            (obs.turn, obs.phase, obs.life_points) = (5, Some(Phase::BattleStep), [8000, theirs]);
+            let ours = monster(0, 0, Some(1), Position::FACE_UP_ATTACK, 1800, 1000);
+            obs.battle_attacker = Some(ours.at);
+            obs.cards = vec![card(0, Location::SpellTrapZone, 0, SOLEMN_JUDGMENT, false), ours, card(1, Location::SpellTrapZone, 0, MIRROR_FORCE, true)];
+            obs.chain = vec![ChainLink { code: MIRROR_FORCE, controller: 1, source: CardRef { controller: 1, location: Location::SpellTrapZone, sequence: 0 }, targets: Vec::new() }];
+            window.choices[crate::registry::create("machina", db.clone()).unwrap().choose(&obs, &window)].kind
+        };
+        assert_eq!(chosen(1500), ChoiceKind::Activate);
+        assert_eq!(chosen(8000), ChoiceKind::Pass);
+    }
+
+    /// Master Hyperion banishes an Agent.  With one in the hand and the
+    /// Normal Summon still to be made, the Agent is Summoned first and pays
+    /// from the field.
+    #[test]
+    fn agents_summon_an_agent_before_hyperion_takes_it() {
+        const HYPERION: u32 = 55794644;
+        const EARTH: u32 = 91188343;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(HYPERION, 8, 2700, 2100, 0), creature(EARTH, 2, 1000, 800, 0x44)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, HYPERION, false), card(0, Location::Hand, 1, EARTH, false)];
+        let both = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SpecialSummon, HYPERION, 0), from_hand(ChoiceKind::NormalSummon, EARTH, 1), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("agents", db.clone()).unwrap().choose(&obs, &both), 1);
+        // The Summon spent, the hand pays.
+        obs.summon_used = true;
+        let one = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SpecialSummon, HYPERION, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("agents", db).unwrap().choose(&obs, &one), 0);
+    }
+
+    /// Hoplomus Set is the first turn's play; with their field open the
+    /// Summon goes to an attacker.
+    #[test]
+    fn gladiator_sets_hoplomus_when_there_is_no_good_attack() {
+        const HOPLOMUS: u32 = 4253484;
+        const LAQUARI: u32 = 78868776;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(HOPLOMUS, 4, 700, 2100, 0x1019), creature(LAQUARI, 4, 1800, 400, 0x1019), creature(1, 4, 1900, 0, 0)].into_iter().collect()));
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, LAQUARI, 0), from_hand(ChoiceKind::SetMonster, HOPLOMUS, 1), choice(ChoiceKind::EndTurn)]);
+        let chosen = |turn: u32, theirs: Option<i32>| {
+            let mut obs = observation();
+            obs.turn = turn as _;
+            obs.cards = vec![card(0, Location::Hand, 0, LAQUARI, false), card(0, Location::Hand, 1, HOPLOMUS, false)];
+            obs.cards.extend(theirs.map(|attack| monster(1, 0, Some(1), Position::FACE_UP_ATTACK, attack, 0)));
+            crate::registry::create("gladiator", db.clone()).unwrap().choose(&obs, &idle)
+        };
+        assert_eq!(chosen(1, None), 1, "no attack on the first turn");
+        assert_eq!(chosen(3, Some(1900)), 1, "stronger than what we could Summon");
+        assert_eq!(chosen(3, None), 0, "their field is open");
+    }
+
+    /// A search kept for the turn that needs it finds the right Beast then.
+    #[test]
+    fn gladiator_keeps_a_search_while_it_has_a_beast_to_summon() {
+        const LAQUARI: u32 = 78868776;
+        const PROVING_GROUND: u32 = 35224440;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(LAQUARI, 4, 1800, 400, 0x1019), printed(PROVING_GROUND, crate::cards::types::SPELL, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, PROVING_GROUND, false), card(0, Location::Hand, 1, LAQUARI, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(PROVING_GROUND, Location::Hand, 0), from_hand(ChoiceKind::NormalSummon, LAQUARI, 1), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("gladiator", db.clone()).unwrap().choose(&obs, &idle), 1);
+        obs.cards.pop();
+        let alone = decide(DecisionKind::Idle, None, vec![activate(PROVING_GROUND, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("gladiator", db).unwrap().choose(&obs, &alone), 0);
+    }
+
+    /// Test Tiger is a card spent: only for a card of theirs, or for the
+    /// Beast that fuses or brings the negation back.
+    #[test]
+    fn gladiator_keeps_test_tiger_until_it_does_something() {
+        const TEST_TIGER: u32 = 92373006;
+        const LAQUARI: u32 = 78868776;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(LAQUARI, 4, 1800, 400, 0x1019), creature(TEST_TIGER, 3, 600, 300, 0)].into_iter().collect()));
+        let mut obs = observation();
+        (obs.turn, obs.summon_used) = (3, true);
+        obs.cards = vec![card(0, Location::Hand, 0, TEST_TIGER, false), monster(0, 0, Some(LAQUARI), Position::FACE_UP_ATTACK, 1800, 400)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SpecialSummon, TEST_TIGER, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("gladiator", db.clone()).unwrap().choose(&obs, &idle), 1, "nothing to destroy");
+        obs.cards.push(CardView { code: None, ..card(1, Location::SpellTrapZone, 0, 0, false) });
+        assert_eq!(crate::registry::create("gladiator", db).unwrap().choose(&obs, &idle), 0);
+    }
+
+    /// The zone Test Tiger's target left is where Murmillo arrives: its own
+    /// effect chooses anew, a monster of theirs and not itself.
+    #[test]
+    fn an_effect_of_ours_does_not_choose_what_the_last_one_meant() {
+        const TEST_TIGER: u32 = 92373006;
+        const LAQUARI: u32 = 78868776;
+        const MURMILLO: u32 = 5975022;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(LAQUARI, 4, 1800, 400, 0x1019), creature(MURMILLO, 2, 800, 400, 0x1019), creature(TEST_TIGER, 3, 600, 300, 0), creature(1, 4, 1900, 1000, 0)].into_iter().collect(),
+        ));
+        let mut policy = crate::registry::create("gladiator", db).unwrap();
+        let mut obs = observation();
+        (obs.turn, obs.summon_used) = (3, true);
+        obs.cards = vec![
+            monster(0, 0, Some(LAQUARI), Position::FACE_UP_ATTACK, 1800, 400),
+            monster(0, 1, Some(TEST_TIGER), Position::FACE_UP_ATTACK, 600, 300),
+            monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 1900, 1000),
+        ];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(TEST_TIGER, Location::MonsterZone, 1), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 0);
+        obs.cards[0] = monster(0, 0, Some(MURMILLO), Position::FACE_UP_ATTACK, 800, 400);
+        obs.cards.remove(1);
+        obs.chain = vec![ChainLink { code: MURMILLO, controller: 0, source: obs.cards[0].at, targets: Vec::new() }];
+        let theirs = Choice { card: Some(Member { at: CardRef { controller: 1, location: Location::MonsterZone, sequence: 0 }, code: Some(1), value: 0, required: false }), ..toggle(Location::MonsterZone, 0, 1) };
+        let destroy = select_one(Hint::Destroy, vec![toggle(Location::MonsterZone, 0, MURMILLO), theirs]);
+        assert_eq!(policy.choose(&obs, &destroy), 1);
     }
 
     /// Claudi-oh's Verdict Summons Beast King Barbaros without Tributes
@@ -3750,7 +3936,10 @@ mod tests {
         obs.cards = vec![monster(0, 0, Some(PRISMA), Position::FACE_UP_ATTACK, 1700, 1100)];
         let idle = decide(DecisionKind::Idle, None, vec![activate(PRISMA, Location::MonsterZone, 0), choice(ChoiceKind::EndTurn)]);
         let mut policy = crate::registry::create("gladiator", db.clone()).unwrap();
-        assert_eq!(policy.choose(&obs, &idle), 1);
+        assert_eq!(policy.choose(&obs, &idle), 0, "Bestiari in the Graveyard is what Darius brings back");
+        obs.cards.push(card(0, Location::Graveyard, 0, 41470137, true));
+        let mut policy = crate::registry::create("gladiator", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1, "it lies there already");
         obs.cards.push(monster(0, 1, Some(EQUESTE), Position::FACE_UP_ATTACK, 1600, 1200));
         assert_eq!(policy.choose(&obs, &idle), 0);
         let reveal = select_one(Hint::Confirm, vec![toggle(Location::Extra, 0, GYZARUS), toggle(Location::Extra, 1, HERAKLINOS)]);
@@ -3767,7 +3956,8 @@ mod tests {
         const TEST_TIGER: u32 = 92373006;
         let db = Arc::new(MemoryCards([creature(MURMILLO, 2, 800, 400, 0x1019)].into_iter().collect()));
         let mut obs = observation();
-        obs.cards = vec![card(0, Location::Hand, 0, MURMILLO, false), card(0, Location::Hand, 1, TEST_TIGER, false)];
+        obs.turn = 2;
+        obs.cards = vec![CardView { code: None, ..card(1, Location::SpellTrapZone, 0, 0, false) }, card(0, Location::Hand, 0, MURMILLO, false), card(0, Location::Hand, 1, TEST_TIGER, false)];
         let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, MURMILLO, 0),
             from_hand(ChoiceKind::SetMonster, MURMILLO, 0), choice(ChoiceKind::EndTurn)]);
         let mut policy = crate::registry::create("gladiator", db.clone()).unwrap();

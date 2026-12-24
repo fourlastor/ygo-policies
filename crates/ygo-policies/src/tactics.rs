@@ -170,7 +170,7 @@ pub fn reposition<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
 
 pub fn set_spell_trap<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
     let ctx = t.ctx;
-    t.find_where(|c| {
+    let answers = t.find_where(|c| {
         if c.kind != ChoiceKind::SetSpellTrap {
             return false;
         }
@@ -178,6 +178,23 @@ pub fn set_spell_trap<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
         let data = ctx.data(code);
         s.set_spell_trap(t, code)
             .unwrap_or(data.is_trap() || data.is(types::QUICKPLAY))
+    });
+    if answers.is_some() || !crate::trial::on("bluff-sets") {
+        return answers;
+    }
+    // A Spell that waits does so Set: it can be played from there, and until
+    // then it is one more card they must fear and one more their removal may
+    // hit.  A zone stays free for what is drawn.
+    let taken = ctx.spell_traps(ctx.me).iter().filter(|c| c.at.sequence < 5).count();
+    if taken >= 4 {
+        return None;
+    }
+    t.find_where(|c| {
+        c.kind == ChoiceKind::SetSpellTrap
+            && c.code().map_or(false, |code| {
+                let data = ctx.data(code);
+                data.is_spell() && !data.is(types::FIELD) && s.set_spell_trap(t, code) != Some(false)
+            })
     })
 }
 

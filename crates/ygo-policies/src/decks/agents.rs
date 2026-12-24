@@ -33,11 +33,19 @@ impl Strategy for Agents {
     }
     fn main_phase(&mut self, t: &mut Turn) -> Option<usize> {
         let ctx = t.ctx;
+        // Banishing an Agent from the hand gives up its Normal Summon: with
+        // one still to be made, it is made first, and the field pays.
+        let is_agent = |c: &&CardView| ctx.is(c, EARTH) || ctx.is(c, VENUS);
+        let from_the_hand = !ctx.monsters(ctx.me).iter().any(is_agent) && !ctx.graveyard(ctx.me).iter().any(is_agent);
+        let agent_first = from_the_hand
+            && t.choices().any(|(_, c)| {
+                c.kind == ChoiceKind::NormalSummon && c.code().map_or(false, |k| matches!(ctx.canonical(k), EARTH | VENUS))
+            });
         if let Some(i) = t.find(
             ChoiceKind::SpecialSummon,
             Some(HYPERION),
             Some(Location::Hand),
-        ) {
+        ).filter(|_| !agent_first) {
             return t.pick(i);
         }
         if let Some(i) = t.activate_from(HYPERION, Location::MonsterZone) {
@@ -75,7 +83,10 @@ impl Strategy for Agents {
                 .iter()
                 .any(|c| c.position.face_up && ctx.view_data(c).is_tuner());
             let needs_tributes = ctx.in_hand(KRISTYA) && ctx.monsters(ctx.me).len() < 2;
-            if tuner || needs_tributes || ctx.monsters(ctx.opp).is_empty() {
+            // Shine Balls stand before their attackers, and lie in the
+            // Graveyard for Hyperion.
+            let walls = crate::trial::on("venus-balls") && ctx.my_lp() >= 4000;
+            if tuner || needs_tributes || walls || ctx.monsters(ctx.opp).is_empty() {
                 if let Some(i) = t.activate_from(VENUS, Location::MonsterZone) {
                     return t.pick(i);
                 }
@@ -183,6 +194,12 @@ impl Strategy for Agents {
             t.decision.hint,
             Hint::Banish | Hint::Tribute | Hint::Release | Hint::ToGraveyard
         ) {
+            // Hyperion's own Summon: an Earth that has done its work goes
+            // before a Fairy of the Graveyard that pays for a card of theirs.
+            let ammunition = ctx.graveyard(ctx.me).iter().filter(|c| ctx.view_data(c).race & races::FAIRY != 0).count();
+            if crate::trial::on("agent-cost") && t.decision.hint == Hint::Banish && code == EARTH && m.at.location == Location::MonsterZone && ammunition <= 2 {
+                return Some(3000.0);
+            }
             return Some(if code == BALL {
                 4000.0
             } else if m.at.location == Location::Graveyard {

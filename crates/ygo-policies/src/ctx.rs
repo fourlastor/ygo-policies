@@ -432,6 +432,14 @@ impl<'a> Ctx<'a> {
         self.monsters(self.opp).iter().any(|c| c.position.face_up && self.facts(c).negates_any & kinds != 0)
     }
 
+    /// Shi En stands face-up on their side: the first Spell or Trap we
+    /// activate each turn is negated.
+    pub fn first_is_lost(&self, activated: &[u32]) -> bool {
+        const SHI_EN: u32 = 29981921;
+        let ours = |code: &u32| self.data(*code).is_spell() || self.data(*code).is_trap();
+        !self.effects_drained() && self.face_up_on_field(self.opp, SHI_EN) && !activated.iter().any(ours)
+    }
+
     /// Toon World on the field (Toon Kingdom is treated as it).
     pub fn is_toon_world(&self, card: &CardView) -> bool {
         card.code.map_or(false, |c| knowledge::TOON_WORLDS.contains(&self.canonical(c)))
@@ -491,6 +499,9 @@ impl<'a> Ctx<'a> {
                 let mut worth = card.attack.max(card.defense).max(owner);
                 if self.view_data(card).is_extra() {
                     worth += 300;
+                }
+                if crate::trial::on("outlook") && !self.effects_drained() {
+                    worth = (worth + card.code.map_or(0, |c| knowledge::still_to_give(self.canonical(c)))).max(300);
                 }
                 // Its controller negates what we play: it comes first.
                 if facts.negates_any != 0 {
