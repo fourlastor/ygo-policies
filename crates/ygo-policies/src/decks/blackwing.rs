@@ -159,6 +159,10 @@ impl Blackwing {
         if options.is_empty() {
             return None;
         }
+        // The bodies attack one by one, and are one monster after the battle.
+        if crate::tactics::fights_first(t) {
+            return None;
+        }
         let opp = ctx.monsters(ctx.opp);
         if ctx.main1() && opp.is_empty() {
             let attack: i32 = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
@@ -242,6 +246,16 @@ impl Strategy for Blackwing {
                 return t.pick(i);
             }
         }
+        // Two cards of the Deck before anything is Summoned: one of them may
+        // be Black Whirlwind.
+        if crate::trial::on("draws-first") && ctx.main1() && t.has(ChoiceKind::NormalSummon) {
+            let spare = ctx.hand().iter().filter(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).attribute & crate::cards::attributes::DARK != 0).count();
+            if spare >= 2 {
+                if let Some(i) = t.activate(staples::ALLURE_OF_DARKNESS) {
+                    return t.pick(i);
+                }
+            }
+        }
         // Sirocco comes down without a Tribute only while we control no
         // monster and they control one: before a Spell changes either.
         if ctx.monsters(ctx.me).is_empty() && !ctx.monsters(ctx.opp).is_empty() {
@@ -258,7 +272,17 @@ impl Strategy for Blackwing {
 
     /// Dark Hole is not for one monster this turn's Normal Summon beats.
     fn allow_staple(&self, t: &Turn, code: u32) -> bool {
-        !(code == DARK_HOLE && crate::tactics::outgrown(self, t))
+        let ctx = t.ctx;
+        // Nor for two that ours beat one by one, Set ones among them.
+        let beaten = |t: &Turn| {
+            let mut ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).collect();
+            ours.extend(t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.data(c).attack).max());
+            let mut theirs: Vec<i32> = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).collect();
+            ours.sort_unstable_by(|a, b| b.cmp(a));
+            theirs.sort_unstable_by(|a, b| b.cmp(a));
+            ctx.main1() && t.has(ChoiceKind::EnterBattle) && ours.len() >= theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| a > b)
+        };
+        !(code == DARK_HOLE && (crate::tactics::outgrown(self, t) || crate::trial::on("hole-beaten") && beaten(t)))
     }
 
     fn summon_score(&self, t: &Turn, choice: &Choice) -> Option<Option<f64>> {
@@ -521,10 +545,6 @@ impl Strategy for Blackwing {
             }
             // After every Summon of the turn, not in the first window after his.
             SIROCCO => Response::no(),
-            SIROCCO => match Self::sirocco_target(&ctx) {
-                Some(at) => Response::targeting(15.0, vec![at]),
-                None => Response::no(),
-            },
             GALE | BLACK_WINGED_DRAGON | ZEPHYROS | ARMOR_MASTER => Response::no(),
             KALUT => Response::new(Self::kalut(&ctx)),
             _ => return None,
@@ -539,6 +559,17 @@ impl Strategy for Blackwing {
         let worth = value(self, &ctx, Some(code), view) as f64;
         if mine && t.decision.hint.is_gain() {
             return Some(worth + Self::search_bonus(&ctx, code) as f64);
+        }
+        // Allure of Darkness takes a second Sirocco, whom only a Tribute would
+        // bring; Kalut turns a battle from the hand, and Gale any other.
+        if crate::trial::on("allure-spares") && mine && member.at.location == Location::Hand && t.memory.last_activated == Some(staples::ALLURE_OF_DARKNESS) {
+            let siroccos = ctx.count_in(ctx.me, Location::Hand, SIROCCO);
+            return Some(-match code {
+                SIROCCO if siroccos >= 2 => 600.0,
+                KALUT | GALE => 2100.0,
+                ZEPHYROS => 1300.0,
+                _ => worth,
+            });
         }
         match t.memory.last_activated {
             Some(SIROCCO) | Some(BLIZZARD) if mine && t.decision.hint != Hint::Release => Some(worth),

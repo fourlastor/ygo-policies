@@ -72,6 +72,19 @@ impl Machina {
             _ => None,
         }
     }
+
+    /// Those that stand attack first, when that attack goes through without
+    /// Fortress and he does not end the duel: he costs cards of the hand, and
+    /// after the battle he stands before their attackers just as well.
+    fn attack_first(t: &Turn) -> bool {
+        let ctx = t.ctx;
+        let ours: i32 = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
+        let theirs = ctx.monsters(ctx.opp);
+        if theirs.is_empty() {
+            return ctx.main1() && t.has(ChoiceKind::EnterBattle) && ctx.attack_locks().is_empty() && ours >= 1200 && ours + 2500 < ctx.opp_lp();
+        }
+        crate::tactics::each_falls(t) && ours + 2500 < ctx.opp_lp()
+    }
 }
 
 impl Strategy for Machina {
@@ -104,7 +117,10 @@ impl Strategy for Machina {
                 .filter(|c| ctx.can_attack(c))
                 .map(|c| if Self::is_machine(&ctx, c) { 2 * c.attack } else { c.attack })
                 .sum();
-            if doubled >= ctx.opp_lp() {
+            // With Set cards of theirs in the way it waits for the Damage Step:
+            // doubled Machines are all lost when the attack is stopped.
+            let waits = crate::trial::on("limiter-late") && !ctx.set_backrow(ctx.opp).is_empty();
+            if doubled >= ctx.opp_lp() && !waits {
                 if let Some(i) = t.activate(LIMITER_REMOVAL) {
                     return t.pick(i);
                 }
@@ -206,14 +222,18 @@ impl Strategy for Machina {
         true
     }
 
-    fn brings(&self, _ctx: &Ctx, code: u32) -> bool {
+    fn brings(&self, ctx: &Ctx, code: u32) -> bool {
+        // Fortress takes a card of theirs when battle destroys him, and one of
+        // their hand when he is targeted: he attacks at once.
         matches!(code, MACHINA_GEARFRAME | RED_GADGET | GREEN_GADGET | YELLOW_GADGET)
+            || code == MACHINA_FORTRESS && crate::trial::on("fortress-always") && ctx.obs.turn != 1
     }
 
     fn special_summon(&self, t: &Turn, choice: &Choice) -> Option<bool> {
         let ctx = t.ctx;
         Some(match ctx.canonical(choice.code().unwrap_or(0)) {
             MACHINA_FORTRESS if crate::trial::on("fortress-waits") && Self::fortress_waits(t) => false,
+            MACHINA_FORTRESS if crate::trial::on("fortress-after") && Self::attack_first(t) => false,
             // Use contact Fusion to remove their Machines; keep our own
             // board when it would only trade several attackers for one.
             CHIMERATECH_FORTRESS_DRAGON => {
@@ -246,6 +266,27 @@ impl Strategy for Machina {
             MACHINA_GEARFRAME | MACHINA_PEACEKEEPER if choice.at().map_or(false, |a| a.location == Location::SpellTrapZone) => Response::no(),
             // Our only Machine, about to be lost in battle, takes its attacker
             // with it: doubled it would be gone at the end of the turn as well.
+            // In the Damage Step of ours, once nothing can stop it: as late as
+            // it still ends the duel.
+            LIMITER_REMOVAL if ctx.my_turn() => {
+                let Some(attacker) = ctx.battle_attacker().filter(|c| c.at.controller == ctx.me && ctx.phase().map_or(false, |p| p.is_damage_step())) else { return Some(Response::no()) };
+                let twice = |c: &CardView| if Self::is_machine(&ctx, c) { 2 * c.attack } else { c.attack };
+                let hit = |attack: i32| match ctx.battle_target() {
+                    None => attack,
+                    Some(target) if target.position.attack => (attack - target.attack).max(0),
+                    Some(_) => 0,
+                };
+                let open = match ctx.battle_target() {
+                    None => true,
+                    Some(target) => ctx.monsters(ctx.opp).len() == 1 && twice(attacker) > ctx.battle_stat(target),
+                };
+                let rest: Vec<&CardView> = ctx.monsters(ctx.me).into_iter().filter(|c| c.at != attacker.at && ctx.can_attack(c)).collect();
+                let after = |f: &dyn Fn(&CardView) -> i32| if open { rest.iter().map(|c| f(c)).sum::<i32>() } else { 0 };
+                let plain = hit(attacker.attack) + after(&|c| c.attack);
+                let all = hit(twice(attacker)) + after(&twice);
+                let later = !rest.is_empty() && hit(attacker.attack) + after(&twice) >= ctx.opp_lp();
+                if crate::trial::on("limiter-late") && plain < ctx.opp_lp() && all >= ctx.opp_lp() && !later { Response::new(95.0) } else { Response::no() }
+            }
             LIMITER_REMOVAL => match ctx.incoming_attack() {
                 Some((attacker, Some(target)))
                     if Self::is_machine(&ctx, target)
@@ -260,7 +301,6 @@ impl Strategy for Machina {
                 }
                 _ => Response::no(),
             },
-            LIMITER_REMOVAL => Response::no(),
             _ => return None,
         })
     }

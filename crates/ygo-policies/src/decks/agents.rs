@@ -35,7 +35,25 @@ impl Agents {
         let spent = ctx.graveyard(ctx.me).iter().any(|c| ctx.is(c, EARTH) || ctx.is(c, VENUS));
         let near = Self::standing(ctx, VENUS) >= 1 && Self::standing(ctx, BALL) >= 1
             && (Self::tuner_up(ctx) || ctx.in_hand(EARTH) || ctx.in_hand(ORANGE)) && Self::trishula_calls(ctx);
-        (crate::trial::on("hyperion-later") && ctx.obs.turn == 1) || (near && !spent)
+        // Nor the one of the field while the other half is in the hand: the
+        // two are Trishula in the next turn, and he comes after them.
+        let half = (Self::standing(ctx, EARTH) >= 1 && ctx.in_hand(VENUS)
+                || Self::standing(ctx, VENUS) >= 1 && (ctx.in_hand(EARTH) || ctx.in_hand(ORANGE)))
+            && ctx.my_lp() > 3000 && ctx.opp_best_attack() < 2100
+            && ctx.obs.pile(ctx.me, Location::Extra).any(|c| ctx.is(c, TRISHULA));
+        ctx.obs.turn == 1 || (near || half) && !spent
+    }
+
+    /// Two Shine Balls pay for Hyperion's Normal Summon: Venus stays, and the
+    /// two lie in the Graveyard for his effect.
+    fn balls_pay(t: &Turn) -> bool {
+        Self::standing(&t.ctx, BALL) >= 2
+            && t.choices().any(|(_, c)| c.kind == ChoiceKind::NormalSummon && c.code().map_or(false, |k| t.ctx.canonical(k) == HYPERION))
+    }
+
+    /// Venus gives her Shine Balls before Hyperion takes her.
+    fn venus_gives(ctx: &Ctx) -> bool {
+        Self::standing(ctx, VENUS) >= 1 && ctx.my_lp() > 2500 && ctx.free_monster_zones(ctx.me) > 1
     }
 
     fn standing(ctx: &Ctx, code: u32) -> usize {
@@ -86,19 +104,21 @@ impl Strategy for Agents {
                 }
             }
         }
+        if Self::venus_gives(&ctx) && t.find(ChoiceKind::SpecialSummon, Some(HYPERION), Some(Location::Hand)).is_some() {
+            if let Some(i) = t.activate_from(VENUS, Location::MonsterZone) {
+                return t.pick(i);
+            }
+        }
         // Banishing an Agent from the hand gives up its Normal Summon: with
-        // one still to be made, it is made first, and the field pays.
-        let is_agent = |c: &&CardView| ctx.is(c, EARTH) || ctx.is(c, VENUS);
-        let from_the_hand = !ctx.monsters(ctx.me).iter().any(is_agent) && !ctx.graveyard(ctx.me).iter().any(is_agent);
-        let agent_first = from_the_hand
-            && t.choices().any(|(_, c)| {
-                c.kind == ChoiceKind::NormalSummon && c.code().map_or(false, |k| matches!(ctx.canonical(k), EARTH | VENUS))
-            });
+        // one still to be made, it is made first, and Hyperion comes after.
+        let agent_first = t.choices().any(|(_, c)| {
+            c.kind == ChoiceKind::NormalSummon && c.code().map_or(false, |k| matches!(ctx.canonical(k), EARTH | VENUS))
+        });
         if let Some(i) = t.find(
             ChoiceKind::SpecialSummon,
             Some(HYPERION),
             Some(Location::Hand),
-        ).filter(|_| !agent_first && !Self::hyperion_waits(&ctx)) {
+        ).filter(|_| !agent_first && !Self::hyperion_waits(&ctx) && !Self::balls_pay(t)) {
             return t.pick(i);
         }
         if let Some(i) = t.activate_from(HYPERION, Location::MonsterZone) {
@@ -192,6 +212,7 @@ impl Strategy for Agents {
             {
                 Some(3100.0)
             }
+            (ChoiceKind::NormalSummon, HYPERION) if Self::balls_pay(t) => Some(3050.0),
             (ChoiceKind::SetMonster, support::HONEST) if ctx.monsters(ctx.me).is_empty() => {
                 Some(1000.0)
             }
@@ -199,7 +220,7 @@ impl Strategy for Agents {
             // Orange Light and a Fairy beside it stop a monster's effect from
             // the hand; and beside Kristya there is no Synchro.
             (ChoiceKind::NormalSummon | ChoiceKind::SetMonster, ORANGE | BALL)
-                if crate::trial::on("balls-kept") && ctx.face_up_on_field(ctx.me, KRISTYA) => None,
+                if (crate::trial::on("balls-kept") || crate::trial::on("kristya-alone")) && ctx.face_up_on_field(ctx.me, KRISTYA) => None,
             (ChoiceKind::NormalSummon, BALL)
                 if crate::trial::on("balls-kept") && ctx.monsters(ctx.opp).is_empty() && ctx.in_hand(ORANGE) => None,
             (ChoiceKind::SetMonster, BALL)
@@ -231,7 +252,7 @@ impl Strategy for Agents {
     }
 
     fn special_summon(&self, t: &Turn, c: &Choice) -> Option<bool> {
-        if t.ctx.canonical(c.code()?) == HYPERION && Self::hyperion_waits(&t.ctx) {
+        if t.ctx.canonical(c.code()?) == HYPERION && (Self::hyperion_waits(&t.ctx) || Self::balls_pay(t)) {
             return Some(false);
         }
         if t.ctx.canonical(c.code()?) == KRISTYA {

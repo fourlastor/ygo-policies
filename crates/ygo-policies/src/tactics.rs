@@ -134,13 +134,29 @@ pub fn body_waits<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
 /// the hand: it follows when they are gone.
 pub fn enough<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
     let ctx = t.ctx;
-    if !s.holds_back() || s.brings(&ctx, ctx.canonical(code)) || !ctx.monsters(ctx.opp).is_empty() || ctx.set_backrow(ctx.opp).is_empty() {
+    if !s.holds_back() || s.brings(&ctx, ctx.canonical(code)) || ctx.set_backrow(ctx.opp).is_empty() {
         return false;
     }
-    let ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up && c.position.attack).map(|c| c.attack.max(0)).collect();
+    let mut ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up && c.position.attack).map(|c| c.attack.max(0)).collect();
     let now: i32 = ours.iter().sum();
+    let mut theirs: Vec<i32> = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).collect();
+    if !theirs.is_empty() {
+        // Each of theirs falls to one of ours: what comes on top would only
+        // stand beside them when Mirror Force or Torrential Tribute is there.
+        ours.sort_unstable_by(|a, b| b.cmp(a));
+        theirs.sort_unstable_by(|a, b| b.cmp(a));
+        return crate::trial::on("enough-fights")
+            && ctx.main1()
+            && ours.len() >= theirs.len()
+            && ours.iter().zip(&theirs).all(|(a, b)| a > b)
+            && now + ctx.data(code).attack - theirs.iter().sum::<i32>() < ctx.opp_lp();
+    }
     let turns = |attack: i32| (ctx.opp_lp() + attack - 1) / attack.max(1);
-    ours.len() >= 2 && now >= 2000 && turns(now) == turns(now + ctx.data(code).attack)
+    let next = ctx.data(code).attack;
+    if crate::trial::on("two-enough") && ours.len() >= 2 && now >= 3000 && now + next < ctx.opp_lp() {
+        return true;
+    }
+    ours.len() >= 2 && now >= 2000 && turns(now) == turns(now + next)
 }
 
 /// A small body beside a monster of ours that stands holds nothing: it stays
@@ -164,6 +180,52 @@ pub fn outgrown<S: Strategy + ?Sized>(s: &S, t: &Turn) -> bool {
             .map_or(false, |code| ctx.data(code).attack > ctx.battle_stat(theirs[0]))
 }
 
+/// Each of theirs falls to one of ours this turn: the bodies attack first, and
+/// are one monster after the battle.
+pub fn fights_first(t: &Turn) -> bool {
+    crate::trial::on("fuse-after") && each_falls(t)
+}
+
+/// In Main Phase 1, with the attack ahead: their monsters fall one by one to
+/// those of ours that stand.
+pub fn each_falls(t: &Turn) -> bool {
+    let ctx = t.ctx;
+    if !ctx.main1() || !t.has(ChoiceKind::EnterBattle) || !ctx.attack_locks().is_empty() {
+        return false;
+    }
+    let mut ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).collect();
+    let mut theirs: Vec<i32> = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).collect();
+    ours.sort_unstable_by(|a, b| b.cmp(a));
+    theirs.sort_unstable_by(|a, b| b.cmp(a));
+    !theirs.is_empty() && ours.len() >= theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| a > b)
+}
+
+/// Does it do its work when it comes, or before the battle: Brionac, Trishula,
+/// Black Rose Dragon, Scrap Dragon, Hyunlei, Shi En?
+fn works_before_battle(code: u32) -> bool {
+    matches!(code, 50321796 | 52687916 | 73580471 | 76774528 | 2203790 | 29981921)
+}
+
+/// What a Synchro of this Level takes from our field at the least: the attack
+/// of the cheapest Tuner and others of ours that make it, a body counting for
+/// 500 however small.
+fn synchro_cost(ctx: &Ctx, level: u32) -> Option<i32> {
+    let ours: Vec<(u32, bool, i32)> = ctx
+        .monsters(ctx.me)
+        .into_iter()
+        .filter(|c| c.position.face_up)
+        .map(|c| {
+            let data = ctx.view_data(c);
+            (data.level, data.is(types::TUNER), c.attack.max(500))
+        })
+        .collect();
+    (1usize..1 << ours.len())
+        .map(|set| ours.iter().enumerate().filter(|(i, _)| set >> i & 1 == 1).map(|(_, m)| *m).collect::<Vec<_>>())
+        .filter(|of| of.iter().filter(|m| m.1).count() == 1 && of.iter().map(|m| m.0).sum::<u32>() == level)
+        .map(|of| of.iter().map(|m| m.2).sum())
+        .min()
+}
+
 /// Generic Extra Deck summon: take the strongest one when it helps.
 pub fn extra_deck_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
     let ctx = t.ctx;
@@ -181,6 +243,7 @@ pub fn extra_deck_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize>
         let choice = t.choice(i);
         let permission = s.special_summon(t, choice);
         if permission == Some(false) { continue; }
+        if permission != Some(true) && fights_first(t) && !works_before_battle(ctx.canonical(choice.code().unwrap_or(0))) { continue; }
         let score = match s.extra_summon_score(t, choice) {
             Some(None) => continue,
             Some(Some(score)) => Some(score),
@@ -197,11 +260,26 @@ pub fn extra_deck_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize>
         };
         allowed.push((i, score));
     }
+    // What it is worth beyond the bodies it takes: they attack too, and bring
+    // more than one Synchro does.
+    let worth = |index: usize| {
+        let code = t.choice(index).code();
+        let worth = value(s, &ctx, code, None);
+        let cost = code.filter(|_| crate::trial::on("rank-by-cost")).and_then(|c| synchro_cost(&ctx, ctx.data(c).level));
+        worth - cost.unwrap_or(0)
+    };
+    if crate::trial::on("cost-too-much") && ctx.main1() {
+        let theirs = ctx.monsters(ctx.opp).iter().filter(|c| c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
+        let ours = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).map(|c| c.attack).max().unwrap_or(0);
+        allowed.retain(|&(index, score)| {
+            let code = t.choice(index).code().unwrap_or(0);
+            let cost = synchro_cost(&ctx, ctx.data(code).level).unwrap_or(0);
+            score.is_some() || theirs >= ours || value(s, &ctx, Some(code), None) + 300 > cost
+        });
+    }
     allowed
         .into_iter()
-        .map(|(index, score)| (index, score.unwrap_or_else(|| {
-            value(s, &ctx, t.choice(index).code(), None) as f64
-        })))
+        .map(|(index, score)| (index, score.unwrap_or_else(|| worth(index) as f64)))
         // Like max_by_key, max_by retains the last equally ranked option.
         .max_by(|(_, left), (_, right)| left.total_cmp(right))
         .map(|(index, _)| index)

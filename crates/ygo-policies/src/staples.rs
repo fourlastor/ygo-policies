@@ -180,7 +180,14 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
         }
         if let Some(i) = usable(t, DARK_HOLE) {
             let outclassed = ctx.opp_best_attack() > ctx.my_best_attack();
-            let battle_does_it = crate::trial::on("battle-first") && battle_takes_all(t);
+            // One Set monster, and nothing in our hand to attack for it: it
+            // would be a card for a card, and theirs the next move.
+            let lone_set = crate::trial::on("hole-set") && opp_monsters.len() == 1 && !opp_monsters[0].known() && {
+                let ready: i32 = my_monsters.iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
+                let next = t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.data(c).attack).max().unwrap_or(0);
+                !ctx.main1() || ready + next < 1500
+            };
+            let battle_does_it = lone_set || crate::trial::on("battle-first") && battle_takes_all(t);
             let worth_it = if crate::trial::on("project-main") {
                 projection::gain(s, t, &[], Use::Everything, 0) > agent::value(s, &ctx, Some(DARK_HOLE), None) * 8 / 10
             } else {
@@ -429,7 +436,16 @@ pub fn clear_backrow<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize>
             return t.pick(i);
         }
     }
-    if ctx.spell_traps(opp).len() >= 2 && my_set <= 1 && !own_locks {
+    // It destroys nothing: they Set all of it again.  It is for the turn of
+    // an attack that would be worth stopping.
+    let wave: i32 = ctx.monsters(me).iter().filter(|c| c.position.face_up && c.position.attack).map(|c| c.attack.max(0)).sum::<i32>()
+        + if t.has(ChoiceKind::NormalSummon) {
+            ctx.hand().iter().map(|c| ctx.view_data(c)).filter(|d| d.is_monster() && d.tributes() == 0).map(|d| d.attack).max().unwrap_or(0)
+        } else {
+            0
+        };
+    let waits = crate::trial::on("trunade-waits") && wave < 3000 && wave < ctx.opp_lp();
+    if ctx.spell_traps(opp).len() >= 2 && my_set <= 1 && !own_locks && !waits {
         if let Some(i) = usable(t, GIANT_TRUNADE) {
             return t.pick(i);
         }

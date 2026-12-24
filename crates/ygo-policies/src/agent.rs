@@ -857,7 +857,17 @@ fn position<S: Strategy>(s: &S, t: &Turn) -> Option<usize> {
                 return Position::FACE_UP_DEFENSE;
             }
         }
-        if data.attack >= ctx.opp_best_attack() || ctx.monsters(ctx.opp).is_empty() {
+        // Each of theirs falls to one of ours this turn, and one is left: the
+        // one that comes attacks with them.
+        let along = || {
+            let mut ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).collect();
+            ours.push(data.attack);
+            let mut theirs: Vec<i32> = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).collect();
+            ours.sort_unstable_by(|a, b| b.cmp(a));
+            theirs.sort_unstable_by(|a, b| b.cmp(a));
+            ctx.my_turn() && ctx.main1() && ctx.obs.turn != 1 && data.attack >= 1000 && ours.len() > theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| a > b)
+        };
+        if data.attack >= ctx.opp_best_attack() || ctx.monsters(ctx.opp).is_empty() || crate::trial::on("attacks-along") && along() {
             Position::FACE_UP_ATTACK
         } else if data.defense > data.attack {
             Position::FACE_UP_DEFENSE

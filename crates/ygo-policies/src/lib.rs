@@ -1692,6 +1692,77 @@ mod tests {
         assert_eq!(crate::registry::create("agents", db).unwrap().choose(&obs, &idle), 1);
     }
 
+    /// Hyperion leaves the Agent of the field alone while Venus and Earth are
+    /// still to be Trishula; and two Shine Balls are his Tribute, so that
+    /// Venus stays.
+    #[test]
+    fn hyperion_does_not_take_what_the_agents_need() {
+        use crate::cards::types;
+        const EARTH: u32 = 91188343;
+        const VENUS: u32 = 64734921;
+        const BALL: u32 = 39552864;
+        const HYPERION: u32 = 55794644;
+        const TRISHULA: u32 = 52687916;
+        let mut earth = creature(EARTH, 2, 1000, 800, 0x44);
+        earth.1.kind |= types::TUNER;
+        let mut trishula = creature(TRISHULA, 9, 2700, 2000, 0);
+        trishula.1.kind |= types::SYNCHRO;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([earth, trishula, creature(VENUS, 3, 1600, 0, 0x44), creature(BALL, 2, 500, 500, 0), creature(HYPERION, 8, 2700, 2100, 0)].into_iter().collect()));
+        let mut obs = observation();
+        (obs.turn, obs.summon_used) = (3, true);
+        obs.cards = vec![
+            card(0, Location::Hand, 0, HYPERION, false),
+            card(0, Location::Hand, 1, VENUS, false),
+            CardView { level: 2, ..monster(0, 0, Some(EARTH), Position::FACE_UP_ATTACK, 1000, 800) },
+            card(0, Location::Extra, 0, TRISHULA, false),
+        ];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SpecialSummon, HYPERION, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("agents", db.clone()).unwrap().choose(&obs, &idle), 1);
+        // Without Venus in the hand there is nothing to wait for.
+        obs.cards.remove(1);
+        assert_eq!(crate::registry::create("agents", db.clone()).unwrap().choose(&obs, &idle), 0);
+
+        obs.summon_used = false;
+        obs.cards = vec![
+            card(0, Location::Hand, 0, HYPERION, false),
+            CardView { level: 3, ..monster(0, 0, Some(VENUS), Position::FACE_UP_ATTACK, 1600, 0) },
+            CardView { level: 2, ..monster(0, 1, Some(BALL), Position::FACE_UP_DEFENSE, 500, 500) },
+            CardView { level: 2, ..monster(0, 2, Some(BALL), Position::FACE_UP_DEFENSE, 500, 500) },
+        ];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SpecialSummon, HYPERION, 0), from_hand(ChoiceKind::NormalSummon, HYPERION, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("agents", db).unwrap().choose(&obs, &idle), 1);
+    }
+
+    /// XX-Saber Gottoms takes Faultroll and a Tuner: he comes over a monster
+    /// that none of ours beats, and not otherwise.
+    #[test]
+    fn x_saber_keeps_faultroll_until_gottoms_is_needed() {
+        use crate::cards::types;
+        const FAULTROLL: u32 = 51808422;
+        const AIRBELLUM: u32 = 90508760;
+        const GOTTOMS: u32 = 52352005;
+        let mut airbellum = creature(AIRBELLUM, 3, 1600, 200, 0x100d);
+        airbellum.1.kind |= types::TUNER;
+        let mut gottoms = creature(GOTTOMS, 9, 3100, 2600, 0x100d);
+        gottoms.1.kind |= types::SYNCHRO;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([airbellum, gottoms, creature(FAULTROLL, 6, 2400, 1800, 0x100d), creature(1, 8, 2800, 1000, 0)].into_iter().collect()));
+        let him = Choice { kind: ChoiceKind::SpecialSummon, ..activate(GOTTOMS, Location::Extra, 0) };
+        let idle = decide(DecisionKind::Idle, None, vec![him, choice(ChoiceKind::EndTurn)]);
+        let chosen = |theirs: i32| {
+            let mut obs = observation();
+            (obs.turn, obs.summon_used) = (4, true);
+            obs.cards = vec![
+                CardView { level: 6, ..monster(0, 0, Some(FAULTROLL), Position::FACE_UP_ATTACK, 2400, 1800) },
+                CardView { level: 3, ..monster(0, 1, Some(AIRBELLUM), Position::FACE_UP_ATTACK, 1600, 200) },
+                card(0, Location::Extra, 0, GOTTOMS, false),
+                monster(1, 0, Some(1), Position::FACE_UP_ATTACK, theirs, 1000),
+            ];
+            crate::registry::create("x-saber", db.clone()).unwrap().choose(&obs, &idle)
+        };
+        assert_eq!(chosen(2800), 0);
+        assert_eq!(chosen(1500), 1);
+    }
+
     /// Hoplomus Set is the first turn's play; with their field open the
     /// Summon goes to an attacker.
     #[test]

@@ -215,7 +215,12 @@ impl Strategy for XSaber {
         }
         // Saber Slash: one face-up card per Attack Position X-Saber (all theirs).
         let slashers = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up && c.position.attack && Self::is_x_saber(&ctx, c)).count();
-        if slashers >= 1 && Self::their_face_up_cards(&ctx) >= slashers {
+        // Not for a card the battle takes, nor for a Spell that does little.
+        let theirs = ctx.monsters(ctx.opp).into_iter().filter(|c| c.position.face_up);
+        let worth = theirs.filter(|c| ctx.battle_stat(c) >= ctx.my_best_attack() || ctx.threat(c) >= 2600).count()
+            + ctx.spell_traps(ctx.opp).iter().filter(|c| c.position.face_up && ctx.threat(c) >= 1500).count();
+        let slash = !crate::trial::on("slash-worth") || worth >= 1 || (slashers >= 2 && Self::their_face_up_cards(&ctx) >= 2);
+        if slash && slashers >= 1 && Self::their_face_up_cards(&ctx) >= slashers {
             if let Some(i) = t.activate(SABER_SLASH) {
                 return t.pick(i);
             }
@@ -284,7 +289,10 @@ impl Strategy for XSaber {
                 .into_iter()
                 .any(|c| ctx.view_data(c).is_tuner() && ctx.view_data(c).tributes() == 0 && tactics::synchro_with_tuner(self, &ctx, ctx.view_data(c).level).is_some());
             let key = faultroll && ctx.monsters(ctx.me).iter().any(|c| Self::is_x_saber(&ctx, c));
-            if !hole && !stands && !synchro && !key && (ctx.obs.turn == 1 || best >= best_in_hand.max(1)) {
+            // Into two Set cards the first body is the one that brings another
+            // when it falls; the attackers come two at a time.
+            let traps = crate::trial::on("saber-patience") && ctx.monsters(ctx.me).is_empty() && ctx.set_backrow(ctx.opp).len() >= 2;
+            if !hole && !stands && !synchro && !key && (ctx.obs.turn == 1 || best >= best_in_hand.max(1) || traps) {
                 return Some(Some(2380.0));
             }
             // Still a better body to leave Set than Pashuul.
@@ -358,6 +366,9 @@ impl Strategy for XSaber {
                 let ours = ctx.hand().into_iter().filter(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).tributes() == 0).map(|c| ctx.view_data(c).attack).max().unwrap_or(0);
                 ctx.opp_best_attack() >= ours.max(ctx.my_best_attack())
             } => Some(2050.0),
+            // Or into two Set cards, while nothing of ours stands.
+            (ChoiceKind::SetMonster, PASHUUL) if crate::trial::on("saber-patience") && ctx.monsters(ctx.me).is_empty() && ctx.set_backrow(ctx.opp).len() >= 2
+                && !ctx.in_hand(FAULTROLL) => Some(2050.0),
             // Battle protection buys time until Pashuul can become Synchro material.
             (ChoiceKind::SetMonster, PASHUUL) => Some(1600.0),
             (ChoiceKind::SetMonster, EMMERSBLADE) if ctx.opp_best_attack() > 1300 => Some(1500.0),
@@ -370,6 +381,13 @@ impl Strategy for XSaber {
         Some(match ctx.canonical(choice.code().unwrap_or(0)) {
             // Hyunlei destroys Spells/Traps: worth it only with some to hit.
             HYUNLEI => !ctx.spell_traps(ctx.opp).is_empty() || ctx.monsters(ctx.me).len() >= 3,
+            // One body of 3,100 for Faultroll, who brings another every turn,
+            // and a Tuner: only over what none of ours beats.
+            XX_SABER_GOTTOMS => {
+                let wall = ctx.monsters(ctx.opp).iter().filter(|c| c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
+                let best = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).map(|c| c.attack).max().unwrap_or(0);
+                wall >= best && wall < ctx.data(XX_SABER_GOTTOMS).attack
+            }
             BLACK_ROSE_DRAGON => ctx.field_strength(ctx.opp) > ctx.field_strength(ctx.me) + 2500,
             _ => return None,
         })

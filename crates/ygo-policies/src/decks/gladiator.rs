@@ -141,6 +141,27 @@ impl Gladiator {
         crate::trial::on("gyzarus-two") && t.decision.kind == DecisionKind::Idle && !(t.ctx.main1() && t.has(ChoiceKind::EnterBattle))
     }
 
+    /// Three Beasts for one body of 3,000: only over a monster none of ours
+    /// beats.  Three attackers end the duel sooner, and each brings another.
+    fn heraklinos_pays(ctx: &Ctx) -> bool {
+        let theirs = ctx.monsters(ctx.opp).iter().filter(|c| c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
+        let ours = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).map(|c| c.attack).max().unwrap_or(0);
+        !crate::trial::on("heraklinos-worth") || (theirs >= ours && theirs < 3000)
+    }
+
+    /// Gyzarus takes two cards of theirs; for one that does not stop our
+    /// attack the two Beasts attack and tag out instead.
+    fn gyzarus_pays(t: &Turn) -> bool {
+        let ctx = t.ctx;
+        let cards = ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len();
+        if cards >= 2 || !crate::trial::on("gyzarus-worth") {
+            return cards >= if Self::gyzarus_late(t) { 2 } else { 1 };
+        }
+        let theirs = ctx.monsters(ctx.opp).iter().filter(|c| c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
+        let ours = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).map(|c| c.attack).max().unwrap_or(0);
+        cards == 1 && theirs >= ours
+    }
+
     /// Hoplomus (700 ATK) attacks this and is still there to tag out, for at
     /// most 1,000 Life Points.
     fn hoplomus_bounces(ctx: &Ctx, target: &CardView) -> bool {
@@ -246,13 +267,12 @@ impl Strategy for Gladiator {
         // Resolve Gyzarus's removal before committing three bodies to Heraklinos.
         // In Main Phase 2 he cannot attack and tag back out: for one card he
         // is two Beasts spent and a target.
-        let opp_cards = ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len();
-        if opp_cards >= if Self::gyzarus_late(t) { 2 } else { 1 } {
+        if Self::gyzarus_pays(t) {
             if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(GYZARUS), Some(Location::Extra)) {
                 return t.pick(i);
             }
         }
-        if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(HERAKLINOS), Some(Location::Extra)).filter(|_| !crate::trial::on("no-heraklinos")) {
+        if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(HERAKLINOS), Some(Location::Extra)).filter(|_| Self::heraklinos_pays(&ctx)) {
             return t.pick(i);
         }
         // Hoplomus turned up attacks what cannot hurt him and tags out for the
@@ -315,7 +335,8 @@ impl Strategy for Gladiator {
             BLACK_ROSE | RED_DRAGON_ARCHFIEND => false,
             // Gyzarus spends two Beasts for its removal: with nothing of
             // theirs to destroy it waits, here as in the plan.
-            GYZARUS => ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len() >= if Self::gyzarus_late(t) { 2 } else { 1 },
+            GYZARUS => Self::gyzarus_pays(t),
+            HERAKLINOS => Self::heraklinos_pays(&ctx),
             // The attack first: it tags out by itself, and a Beast lost to it
             // does not take Test Tiger along.
             TEST_TIGER if ctx.main1() && t.has(ChoiceKind::EnterBattle)
