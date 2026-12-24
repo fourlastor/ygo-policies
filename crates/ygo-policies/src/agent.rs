@@ -382,6 +382,10 @@ pub trait Strategy: Send {
     fn flips_for_synchro(&self) -> bool {
         crate::trial::on("flip-synchro")
     }
+    /// Pot of Duality takes what the hand still lacks, not the dearest card.
+    fn duality_by_need(&self) -> bool {
+        crate::trial::on("duality-needs")
+    }
     /// Monster Reborn waits for more than an ordinary body.
     fn saves_reborn(&self) -> bool {
         crate::trial::on("reborn-worth")
@@ -909,7 +913,7 @@ pub fn member_score<S: Strategy + ?Sized>(s: &S, t: &Turn, member: &Member) -> f
             }
         }
     }
-    if crate::trial::on("duality-needs")
+    if s.duality_by_need()
         && hint == Hint::AddToHand
         && member.at.location == Location::Deck
         && t.memory.last_activated.map(|c| ctx.canonical(c)) == Some(staples::POT_OF_DUALITY)

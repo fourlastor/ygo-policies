@@ -1628,6 +1628,26 @@ mod tests {
         assert_eq!(crate::registry::create("machina", db).unwrap().choose(&obs, &idle), 0);
     }
 
+    /// Gearframe goes before a Gadget also with Fortress in the hand, and
+    /// finds Peacekeeper once two Fortresses are at hand.
+    #[test]
+    fn machina_gearframe_finds_the_next_union() {
+        const FORTRESS: u32 = 5556499;
+        const GEARFRAME: u32 = 42940404;
+        const PEACEKEEPER: u32 = 78349103;
+        const RED_GADGET: u32 = 86445415;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(FORTRESS, 7, 2500, 1600, 0x36), creature(GEARFRAME, 4, 1800, 0, 0x36), creature(PEACEKEEPER, 2, 500, 400, 0x36), creature(RED_GADGET, 4, 1300, 1500, 0x51)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, FORTRESS, false), card(0, Location::Hand, 1, RED_GADGET, false), card(0, Location::Hand, 2, GEARFRAME, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, RED_GADGET, 1), from_hand(ChoiceKind::NormalSummon, GEARFRAME, 2), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(crate::registry::create("machina", db.clone()).unwrap().choose(&obs, &idle), 1);
+        let search = select_one(Hint::AddToHand, vec![toggle(Location::Deck, 0, FORTRESS), toggle(Location::Deck, 1, PEACEKEEPER)]);
+        assert_eq!(crate::registry::create("machina", db.clone()).unwrap().choose(&obs, &search), 0);
+        obs.cards.push(card(0, Location::Graveyard, 0, FORTRESS, true));
+        assert_eq!(crate::registry::create("machina", db).unwrap().choose(&obs, &search), 1);
+    }
+
     /// Jin the Rain Shadow destroys what has 600 DEF and less: he meets the
     /// attacker the rest of the hand does not beat.
     #[test]

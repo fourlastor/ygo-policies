@@ -28,7 +28,6 @@ const MACHINA_PEACEKEEPER: u32 = 78349103;
 const CARD_TROOPER: u32 = 85087012;
 const LIMITER_REMOVAL: u32 = 23171610;
 const CHIMERATECH_FORTRESS_DRAGON: u32 = 79229522;
-const CAIUS: u32 = 9748752;
 
 #[derive(Clone, Default)]
 pub struct Machina;
@@ -37,22 +36,6 @@ impl Machina {
     fn is_machine(ctx: &Ctx, card: &CardView) -> bool {
         let d = ctx.view_data(card);
         d.is_monster() && d.race & races::MACHINE != 0
-    }
-
-    /// Two attackers of ours before a field that holds one monster at most,
-    /// and Set cards: Fortress pays two cards of the hand to be the third
-    /// thing one Torrential Tribute or Mirror Force takes.
-    fn fortress_waits(t: &Turn) -> bool {
-        let ctx = t.ctx;
-        let theirs = ctx.monsters(ctx.opp);
-        let ours: Vec<i32> = ctx.monsters(ctx.me).into_iter().filter(|c| c.position.face_up && c.position.attack).map(|c| c.attack).collect();
-        let best = ours.iter().copied().max().unwrap_or(0);
-        ours.len() >= 2
-            && ours.iter().sum::<i32>() >= 2400
-            && theirs.len() <= 1
-            && theirs.iter().all(|c| !c.known() || ctx.battle_stat(c) < best)
-            && ctx.spell_traps(ctx.opp).iter().filter(|c| !c.position.face_up).count() >= 2
-            && ours.iter().sum::<i32>() < ctx.opp_lp()
     }
 
     /// Our copies of this card seen so far, wherever they are.
@@ -73,18 +56,6 @@ impl Machina {
         }
     }
 
-    /// Those that stand attack first, when that attack goes through without
-    /// Fortress and he does not end the duel: he costs cards of the hand, and
-    /// after the battle he stands before their attackers just as well.
-    fn attack_first(t: &Turn) -> bool {
-        let ctx = t.ctx;
-        let ours: i32 = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
-        let theirs = ctx.monsters(ctx.opp);
-        if theirs.is_empty() {
-            return ctx.main1() && t.has(ChoiceKind::EnterBattle) && ctx.attack_locks().is_empty() && ours >= 1200 && ours + 2500 < ctx.opp_lp();
-        }
-        crate::tactics::each_falls(t) && ours + 2500 < ctx.opp_lp()
-    }
 }
 
 impl Strategy for Machina {
@@ -174,28 +145,11 @@ impl Strategy for Machina {
         let ctx = t.ctx;
         let code = ctx.canonical(choice.code()?);
         let fortress_found = ctx.in_hand(MACHINA_FORTRESS);
-        let battle = ctx.main1() && t.has(ChoiceKind::EnterBattle);
-        // Card Trooper attacks with 1,900, puts Fortress into the Graveyard,
-        // and is a card when he is destroyed.
-        if crate::trial::on("trooper-first") && choice.kind == ChoiceKind::NormalSummon && code == CARD_TROOPER && battle
-            && ctx.deck_size(ctx.me) > 8 && ctx.monsters(ctx.opp).iter().all(|c| c.known() && ctx.battle_stat(c) < 1900 || !c.known()) {
-            return Some(Some(2250.0));
-        }
         // Gearframe is the best body of the hand, and finds a second Fortress
         // or Peacekeeper as well.
-        if crate::trial::on("gearframe-always") && choice.kind == ChoiceKind::NormalSummon && code == MACHINA_GEARFRAME
+        if choice.kind == ChoiceKind::NormalSummon && code == MACHINA_GEARFRAME
             && (Self::seen(&ctx, MACHINA_FORTRESS) < 3 || Self::seen(&ctx, MACHINA_PEACEKEEPER) < 1) {
             return Some(Some(2300.0));
-        }
-        // Caius takes a card of theirs: without one he takes ours, and a Set
-        // card is not worth a good body.
-        if crate::trial::on("caius-target") && choice.kind == ChoiceKind::NormalSummon && code == CAIUS {
-            let prey = ctx.monsters(ctx.opp).iter().filter(|c| c.position.face_up).map(|c| ctx.threat(c)).max().unwrap_or(0);
-            let any = !ctx.monsters(ctx.opp).is_empty() || !ctx.spell_traps(ctx.opp).is_empty();
-            let small = ctx.monsters(ctx.me).iter().any(|c| c.attack < 1700);
-            if !any || (prey < 1800 && !small) {
-                return Some(None);
-            }
         }
         Some(match (choice.kind, code) {
             (ChoiceKind::NormalSummon, MACHINA_GEARFRAME) if !fortress_found => Some(2300.0),
@@ -222,18 +176,17 @@ impl Strategy for Machina {
         true
     }
 
-    fn brings(&self, ctx: &Ctx, code: u32) -> bool {
-        // Fortress takes a card of theirs when battle destroys him, and one of
-        // their hand when he is targeted: he attacks at once.
+    fn duality_by_need(&self) -> bool {
+        true
+    }
+
+    fn brings(&self, _ctx: &Ctx, code: u32) -> bool {
         matches!(code, MACHINA_GEARFRAME | RED_GADGET | GREEN_GADGET | YELLOW_GADGET)
-            || code == MACHINA_FORTRESS && crate::trial::on("fortress-always") && ctx.obs.turn != 1
     }
 
     fn special_summon(&self, t: &Turn, choice: &Choice) -> Option<bool> {
         let ctx = t.ctx;
         Some(match ctx.canonical(choice.code().unwrap_or(0)) {
-            MACHINA_FORTRESS if crate::trial::on("fortress-waits") && Self::fortress_waits(t) => false,
-            MACHINA_FORTRESS if crate::trial::on("fortress-after") && Self::attack_first(t) => false,
             // Use contact Fusion to remove their Machines; keep our own
             // board when it would only trade several attackers for one.
             CHIMERATECH_FORTRESS_DRAGON => {
@@ -249,19 +202,6 @@ impl Strategy for Machina {
         let choice = t.choice(index);
         let code = ctx.canonical(choice.code()?);
         Some(match code {
-            // Call of the Haunted about to be destroyed or returned: a Gadget
-            // still finds the next one.
-            crate::staples::CALL_OF_THE_HAUNTED if crate::trial::on("haunted-gadget") && !ctx.valley() => {
-                let at = choice.at();
-                let lost = t.hostile_top().matches(|l| ctx.canonical(l.code) == crate::staples::GIANT_TRUNADE || l.targets.iter().any(|x| Some(*x) == at));
-                let gadget = ctx.graveyard(ctx.me).into_iter().find(|c| {
-                    c.code.and_then(|k| Self::searches(ctx.canonical(k))).map_or(false, |next| Self::seen(&ctx, next) < 2)
-                });
-                match gadget {
-                    Some(gadget) if lost => Response::targeting(70.0, vec![gadget.at]),
-                    _ => return None,
-                }
-            }
             // Equipped, the unions' other effect would unequip them.
             MACHINA_GEARFRAME | MACHINA_PEACEKEEPER if choice.at().map_or(false, |a| a.location == Location::SpellTrapZone) => Response::no(),
             // Our only Machine, about to be lost in battle, takes its attacker
@@ -319,8 +259,7 @@ impl Strategy for Machina {
             Hint::AddToHand if mine && member.at.location == Location::Deck => {
                 // With two of them at hand or in the Graveyard, Peacekeeper: a
                 // body that finds the next union when it is destroyed.
-                let enough = crate::trial::on("peacekeeper-found")
-                    && ctx.count_in(ctx.me, Location::Hand, MACHINA_FORTRESS) + ctx.count_in(ctx.me, Location::Graveyard, MACHINA_FORTRESS) >= 2;
+                let enough = ctx.count_in(ctx.me, Location::Hand, MACHINA_FORTRESS) + ctx.count_in(ctx.me, Location::Graveyard, MACHINA_FORTRESS) >= 2;
                 code.map(|c| if c == MACHINA_FORTRESS && !enough { 5000.0 } else if c == MACHINA_PEACEKEEPER && enough { 5200.0 } else { value(self, &ctx, Some(c), None) as f64 })
             }
             // Chimeratech materials: their Machines first.

@@ -149,17 +149,10 @@ impl Gladiator {
         !crate::trial::on("heraklinos-worth") || (theirs >= ours && theirs < 3000)
     }
 
-    /// Gyzarus takes two cards of theirs; for one that does not stop our
-    /// attack the two Beasts attack and tag out instead.
+    /// Gyzarus needs a card of theirs to destroy.
     fn gyzarus_pays(t: &Turn) -> bool {
         let ctx = t.ctx;
-        let cards = ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len();
-        if cards >= 2 || !crate::trial::on("gyzarus-worth") {
-            return cards >= if Self::gyzarus_late(t) { 2 } else { 1 };
-        }
-        let theirs = ctx.monsters(ctx.opp).iter().filter(|c| c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
-        let ours = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).map(|c| c.attack).max().unwrap_or(0);
-        cards == 1 && theirs >= ours
+        ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len() >= if Self::gyzarus_late(t) { 2 } else { 1 }
     }
 
     /// Hoplomus (700 ATK) attacks this and is still there to tag out, for at

@@ -187,7 +187,7 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
                 let next = t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.data(c).attack).max().unwrap_or(0);
                 !ctx.main1() || ready + next < 1500
             };
-            let battle_does_it = lone_set || crate::trial::on("battle-first") && battle_takes_all(t);
+            let battle_does_it = lone_set;
             let worth_it = if crate::trial::on("project-main") {
                 projection::gain(s, t, &[], Use::Everything, 0) > agent::value(s, &ctx, Some(DARK_HOLE), None) * 8 / 10
             } else {
@@ -249,9 +249,6 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
     if let Some(i) = usable(t, SMASHING_GROUND) {
         // It destroys their face-up monster with the highest DEF.
         let highest = ctx.monsters(opp).into_iter().filter(|c| c.position.face_up).max_by_key(|c| c.defense);
-        let battle_does_it = |c: &CardView| {
-            crate::trial::on("battle-first") && ctx.main1() && t.has(ChoiceKind::EnterBattle) && !does_more(&ctx, c) && battle_takes(t, c) && !opens_the_win(&ctx, c)
-        };
         let worth_it = |c: &CardView| {
             if crate::trial::on("project-main") {
                 projection::gain(s, t, &[], Use::Takes(c.at), 0) > agent::value(s, &ctx, Some(SMASHING_GROUND), None) * 8 / 10
@@ -259,7 +256,7 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
                 ctx.sweep_worth(c) >= 1500
             }
         };
-        if highest.map_or(false, |c| ctx.reaches(c, SMASHING_GROUND, false, true) && worth_it(c) && !battle_does_it(c)) {
+        if highest.map_or(false, |c| ctx.reaches(c, SMASHING_GROUND, false, true) && worth_it(c)) {
             return t.pick(i);
         }
     }
@@ -345,19 +342,6 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
     None
 }
 
-/// Our attackers take every monster of theirs this turn, one each and for
-/// nothing: no wipe is spent on them.
-fn battle_takes_all(t: &Turn) -> bool {
-    let ctx = t.ctx;
-    let theirs = ctx.monsters(ctx.opp);
-    let ready = ctx.monsters(ctx.me).into_iter().filter(|c| ctx.can_attack(c)).count() + usize::from(t.has(ChoiceKind::NormalSummon));
-    ctx.main1()
-        && t.has(ChoiceKind::EnterBattle)
-        && theirs.len() <= ready
-        && theirs.iter().all(|c| !does_more(&ctx, c) && battle_takes(t, c))
-        && !(theirs.len() == 1 && opens_the_win(&ctx, theirs[0]))
-}
-
 /// Monster Reborn is kept for a monster worth it: a big one or one that does
 /// more than attack, one that beats what none of ours does, one whose attack
 /// ends the duel, or the only one we can put before their attackers.
@@ -436,16 +420,7 @@ pub fn clear_backrow<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize>
             return t.pick(i);
         }
     }
-    // It destroys nothing: they Set all of it again.  It is for the turn of
-    // an attack that would be worth stopping.
-    let wave: i32 = ctx.monsters(me).iter().filter(|c| c.position.face_up && c.position.attack).map(|c| c.attack.max(0)).sum::<i32>()
-        + if t.has(ChoiceKind::NormalSummon) {
-            ctx.hand().iter().map(|c| ctx.view_data(c)).filter(|d| d.is_monster() && d.tributes() == 0).map(|d| d.attack).max().unwrap_or(0)
-        } else {
-            0
-        };
-    let waits = crate::trial::on("trunade-waits") && wave < 3000 && wave < ctx.opp_lp();
-    if ctx.spell_traps(opp).len() >= 2 && my_set <= 1 && !own_locks && !waits {
+    if ctx.spell_traps(opp).len() >= 2 && my_set <= 1 && !own_locks {
         if let Some(i) = usable(t, GIANT_TRUNADE) {
             return t.pick(i);
         }
@@ -845,9 +820,6 @@ fn not_worth_it<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
         let worth: i32 = hit.clone().map(|c| ctx.sweep_worth(c)).sum();
         let several = hit.count() >= 2 && worth >= 2500;
         return on("mirror-worth") && !several && (!hurts || small || ctx.sweep_worth(attacker) < 1900 && lost < 1500);
-    }
-    if on("small-attacker") && small {
-        return true;
     }
     if on("comes-back") && code == DIMENSIONAL_PRISON && comes_back(&ctx, attacker) && lost < 1500 {
         return true;
