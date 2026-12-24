@@ -157,6 +157,7 @@ impl Strategy for MacroDd {
                         && c.position.face_up
                         && (ctx.is(c, SURVIVOR) || ctx.is(c, SCOUT)))
                         || value(self, &ctx, c.code, Some(c)) <= 1800
+                        || crate::tactics::has_done_its_work(t, c)
                 });
                 fodder.then_some(3200.0)
             }

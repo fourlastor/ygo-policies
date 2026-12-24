@@ -1855,6 +1855,29 @@ mod tests {
         assert_eq!(crate::registry::create("x-saber", db).unwrap().choose(&obs, &idle(GARSEM)), 1);
     }
 
+    /// Cyber Dragon attacks first; when he has, Caius stands in his place and
+    /// takes a card of theirs.
+    #[test]
+    fn a_body_that_has_fought_pays_for_a_monarch() {
+        const CAIUS: u32 = 9748752;
+        const CYBER_DRAGON: u32 = 70095154;
+        let db: Arc<dyn crate::CardDatabase> =
+            Arc::new(MemoryCards([creature(CAIUS, 6, 2400, 1000, 0), creature(CYBER_DRAGON, 5, 2100, 1600, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 5;
+        obs.cards = vec![
+            card(0, Location::Hand, 0, CAIUS, false),
+            monster(0, 0, Some(CYBER_DRAGON), Position::FACE_UP_ATTACK, 2100, 1600),
+            monster(1, 0, None, Position::FACE_UP_ATTACK, 1500, 800),
+        ];
+        let before = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, CAIUS, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let after = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, CAIUS, 0), choice(ChoiceKind::EndTurn)]);
+        for deck in ["macro-dd", "machina"] {
+            assert_eq!(crate::registry::create(deck, db.clone()).unwrap().choose(&obs, &before), 1, "{deck}");
+            assert_eq!(crate::registry::create(deck, db.clone()).unwrap().choose(&obs, &after), 0, "{deck}");
+        }
+    }
+
     /// Venus and two Shine Balls stand: Earth is Trishula, before Hyperion.
     #[test]
     fn agents_complete_trishula() {

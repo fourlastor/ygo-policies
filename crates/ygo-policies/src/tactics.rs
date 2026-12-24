@@ -164,6 +164,15 @@ pub fn idle_body(ctx: &Ctx, defense: i32) -> bool {
     stands && defense < 1500
 }
 
+/// A body that has fought this turn, or that what stands before it outgrows,
+/// has done its work: it may be the Tribute of a Monarch, who stands higher
+/// and takes a card of theirs as he comes.
+pub fn has_done_its_work(t: &Turn, card: &CardView) -> bool {
+    let ctx = t.ctx;
+    let after = ctx.obs.turn > 1 && (!ctx.main1() || !t.has(ChoiceKind::EnterBattle));
+    card.attack.max(ctx.view_data(card).attack) <= 2100 && (after || ctx.opp_best_attack() > card.attack)
+}
+
 /// Their one monster is smaller than the monster this turn's Normal Summon
 /// brings: it is left to that monster, a board wipe is kept for more.
 pub fn outgrown<S: Strategy + ?Sized>(s: &S, t: &Turn) -> bool {

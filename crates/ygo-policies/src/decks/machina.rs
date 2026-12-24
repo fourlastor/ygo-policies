@@ -166,6 +166,11 @@ impl Strategy for Machina {
             // With nothing of theirs to banish he would banish one of ours,
             // himself perhaps.
             (_, CAIUS) if crate::trial::on("caius-target") && ctx.monsters(ctx.opp).is_empty() && ctx.spell_traps(ctx.opp).is_empty() => None,
+            // After the Gadgets: Cyber Dragon has fought, and Caius takes a card.
+            (ChoiceKind::NormalSummon, CAIUS)
+                if ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len() > 0
+                    && ctx.monsters(ctx.me).iter().all(|c| ctx.view_data(c).attack >= 2100)
+                    && ctx.monsters(ctx.me).iter().any(|c| crate::tactics::has_done_its_work(t, c)) => Some(2050.0),
             // Effect Veiler stops a monster's effect from the hand; on the field
             // it is nothing, but the last thing between us and their attacks.
             (_, EFFECT_VEILER) => {
