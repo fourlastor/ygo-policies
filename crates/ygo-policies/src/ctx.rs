@@ -163,12 +163,13 @@ impl<'a> Ctx<'a> {
         const CARD_TROOPER: u32 = 85087012;
         const PRIESTESS: u32 = 3381441;
         let of = |set: u16| self.monsters(self.me).into_iter().filter(|c| c.position.face_up && self.view_data(c).in_set(set)).count() as i32;
+        let other_samurai = self.monsters(self.me).into_iter().any(|c| c.position.face_up && self.view_data(c).in_set(0x3d) && !self.is(c, KAGEKI));
         let printed = self.data(code).attack;
         printed
             + match self.canonical(code) {
                 GARSEM => 200 * (1 + of(0x0d)),
                 COMMANDER_GOTTOMS => 400,
-                KAGEKI if of(0x3d) >= 1 => 1500,
+                KAGEKI if other_samurai => 1500,
                 KIZAN if of(0x3d) >= 2 => 300,
                 CARD_TROOPER if self.main1() && self.deck_size(self.me) >= 6 => 1500,
                 name if self.data(code).in_set(0x2e) => {

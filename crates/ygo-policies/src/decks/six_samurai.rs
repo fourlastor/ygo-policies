@@ -381,10 +381,10 @@ impl Strategy for SixSamurai {
         // Face-up a Samurai puts counters on Gateway and United, half a search
         // or a card; Set he puts none.  Kageki has 1,700 ATK beside another.
         let small = matches!(code, KAGEKI | KAGEMUSHA | SHINAI | MIZUHO | HAND_OF_THE_SIX | SPIRIT_OF_THE_SIX | ENISHI);
-        let attack = ctx.data(code).attack + if code == KAGEKI && samurai_up >= 1 { 1500 } else { 0 };
+        let attack = ctx.attack_once_up(code);
         let hurts = (ctx.opp_best_attack() - attack).max(0);
         let counted = small && Self::gains(&ctx) && ctx.my_lp() - hurts >= 1500;
-        let stands = code == KAGEKI && samurai_up >= 1 && ctx.my_lp() - hurts >= 1500;
+        let stands = code == KAGEKI && attack > ctx.data(code).attack && ctx.my_lp() - hurts >= 1500;
         if choice.kind == ChoiceKind::SetMonster && (counted || stands) {
             return Some(None);
         }
