@@ -10,7 +10,7 @@ use crate::agent::{value, Hostile, Outcome, Response, Strategy, Turn};
 use crate::cards::races;
 use crate::ctx::Ctx;
 use crate::model::{CardView, Choice, ChoiceKind, Hint, Location, Member, Position};
-use crate::staples::{self, BOOK_OF_MOON, DARK_HOLE, MONSTER_REBORN, MYSTICAL_SPACE_TYPHOON};
+use crate::staples::{self, BOOK_OF_MOON, DARK_HOLE, MYSTICAL_SPACE_TYPHOON};
 
 pub const DECK: &str = "Blackwing Assassin";
 
@@ -159,10 +159,6 @@ impl Blackwing {
         if options.is_empty() {
             return None;
         }
-        // The bodies attack one by one, and are one monster after the battle.
-        if crate::tactics::fights_first(t) {
-            return None;
-        }
         let opp = ctx.monsters(ctx.opp);
         if ctx.main1() && opp.is_empty() {
             let attack: i32 = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
@@ -234,39 +230,9 @@ impl Strategy for Blackwing {
                     ctx.view_data(c).race & races::WINGED_BEAST != 0 && value(self, &ctx, None, Some(c)) <= 1500
                 });
                 let pressure: i32 = targets.iter().take(2).map(|c| ctx.threat(c)).sum();
-                // Before the battle it is for a monster none of ours beats:
-                // the rest can go on their turn, when it is worth more.
-                let wall = targets.iter().take(2).any(|c| c.at.location == Location::MonsterZone && ctx.threat(c) >= 1800 && !staples::battle_takes(t, c));
-                if crate::trial::on("icarus-waits") && !wall {
-                    // nothing: it waits
-                } else if targets.len() >= 2 && cheap && pressure >= 2500 {
+                if targets.len() >= 2 && cheap && pressure >= 2500 {
                     let intent = targets.iter().take(2).map(|c| c.at).collect();
                     return t.pick_targeting(i, intent);
-                }
-            }
-        }
-        // A monster none of ours beats, and a Tuner in the hand: Monster
-        // Reborn brings the Blackwing that makes the Synchro over it.
-        if crate::trial::on("reborn-partner") && !ctx.valley() && !ctx.wasted(MONSTER_REBORN) {
-            if let (Some(i), Some(wall)) = (t.activate(MONSTER_REBORN), outclassed(&ctx)) {
-                let tuners: Vec<u32> = t
-                    .choices()
-                    .filter(|(_, c)| c.kind == ChoiceKind::NormalSummon)
-                    .filter_map(|(_, c)| c.code())
-                    .map(|code| ctx.data(ctx.canonical(code)))
-                    .filter(|d| d.is_tuner() && d.tributes() == 0 && d.in_set(SET_BLACKWING))
-                    .map(|d| d.level)
-                    .collect();
-                let bodies = ctx.graveyard(ctx.me).into_iter().chain(ctx.graveyard(ctx.opp)).filter(|c| {
-                    let d = ctx.view_data(c);
-                    d.is_monster() && !d.is_tuner() && d.in_set(SET_BLACKWING)
-                });
-                let best = bodies
-                    .filter_map(|c| tuners.iter().filter_map(|l| synchro_attack(&ctx, ctx.view_data(c).level + l)).max().map(|a| (a, c.at)))
-                    .filter(|(a, _)| *a > wall)
-                    .max_by_key(|(a, _)| *a);
-                if let Some((_, at)) = best {
-                    return t.pick_targeting(i, vec![at]);
                 }
             }
         }
@@ -274,16 +240,6 @@ impl Strategy for Blackwing {
         if !whirlwind_up && t.has(ChoiceKind::NormalSummon) {
             if let Some(i) = t.activate_from(BLACK_WHIRLWIND, Location::Hand) {
                 return t.pick(i);
-            }
-        }
-        // Two cards of the Deck before anything is Summoned: one of them may
-        // be Black Whirlwind.
-        if crate::trial::on("draws-first") && ctx.main1() && t.has(ChoiceKind::NormalSummon) {
-            let spare = ctx.hand().iter().filter(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).attribute & crate::cards::attributes::DARK != 0).count();
-            if spare >= 2 {
-                if let Some(i) = t.activate(staples::ALLURE_OF_DARKNESS) {
-                    return t.pick(i);
-                }
             }
         }
         // Sirocco comes down without a Tribute only while we control no
@@ -302,17 +258,7 @@ impl Strategy for Blackwing {
 
     /// Dark Hole is not for one monster this turn's Normal Summon beats.
     fn allow_staple(&self, t: &Turn, code: u32) -> bool {
-        let ctx = t.ctx;
-        // Nor for two that ours beat one by one, Set ones among them.
-        let beaten = |t: &Turn| {
-            let mut ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).collect();
-            ours.extend(t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.data(c).attack).max());
-            let mut theirs: Vec<i32> = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).collect();
-            ours.sort_unstable_by(|a, b| b.cmp(a));
-            theirs.sort_unstable_by(|a, b| b.cmp(a));
-            ctx.main1() && t.has(ChoiceKind::EnterBattle) && ours.len() >= theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| a > b)
-        };
-        !(code == DARK_HOLE && (crate::tactics::outgrown(self, t) || crate::trial::on("hole-beaten") && beaten(t)))
+        !(code == DARK_HOLE && crate::tactics::outgrown(self, t))
     }
 
     fn summon_score(&self, t: &Turn, choice: &Choice) -> Option<Option<f64>> {
@@ -355,7 +301,7 @@ impl Strategy for Blackwing {
             match choice.kind {
                 ChoiceKind::NormalSummon if ctx.main1() && t.has(ChoiceKind::EnterBattle) && prey.map_or(false, |p| p >= 1500 && ours <= p) => return Some(Some(2350.0)),
                 ChoiceKind::NormalSummon if partner && ctx.opp_best_attack() >= ctx.my_best_attack() && ctx.opp_best_attack() > 0 => return Some(Some(2250.0)),
-                ChoiceKind::SetMonster if !pays && (crate::tactics::idle_body(&ctx, data.defense) || crate::trial::on("jin-held") && afford(&ctx, 3000)) => return Some(None),
+                ChoiceKind::SetMonster if !pays && crate::tactics::idle_body(&ctx, data.defense) => return Some(None),
                 _ => {}
             }
         }
@@ -373,16 +319,6 @@ impl Strategy for Blackwing {
                 let d = ctx.view_data(c);
                 d.is_monster() && !ctx.is(c, BLIZZARD) && !ctx.is(c, KALUT) && (d.level <= 4 || mine.is_empty() && !ctx.monsters(ctx.opp).is_empty())
             });
-            // Unless he makes the Synchro over a monster none of ours beats.
-            let over = crate::trial::on("blizzard-partner") && choice.kind == ChoiceKind::NormalSummon && outclassed(&ctx).map_or(false, |wall| {
-                mine.iter().any(|c| {
-                    let d = ctx.view_data(c);
-                    c.position.face_up && !d.is_tuner() && d.in_set(SET_BLACKWING) && synchro_attack(&ctx, c.level + data.level).map_or(false, |a| a > wall)
-                })
-            });
-            if over {
-                return Some(Some(2400.0));
-            }
             if !mine.is_empty() || other {
                 return Some(None);
             }
@@ -448,28 +384,6 @@ impl Strategy for Blackwing {
     fn main_phase_late(&mut self, t: &mut Turn) -> Option<usize> {
         let ctx = t.ctx;
         let opp = ctx.monsters(ctx.opp);
-        if crate::trial::on("zephyros-more") && ctx.my_lp() > 1200 {
-            if let Some(i) = t.activate_from(ZEPHYROS, Location::Graveyard) {
-                // A Blackwing that has attacked, or that can be Summoned
-                // again, goes back to the hand and Zephyros stands in its
-                // place: a card gained, once a duel.
-                let done = !ctx.main1() || !t.has(ChoiceKind::EnterBattle);
-                let again = !ctx.obs.summon_used;
-                let back = ctx
-                    .monsters(ctx.me)
-                    .into_iter()
-                    .filter(|c| c.position.face_up && Self::is_blackwing(&ctx, c) && c.at.location == Location::MonsterZone)
-                    .filter(|c| {
-                        let code = ctx.canonical(c.code.unwrap_or(0));
-                        let once_more = matches!(code, GALE | BLIZZARD | JIN | KALUT);
-                        ctx.view_data(c).level <= 4 && (once_more || done || again)
-                    })
-                    .min_by_key(|c| (match ctx.canonical(c.code.unwrap_or(0)) { BLIZZARD => 0, GALE => 1, KALUT => 2, JIN => 3, _ => 4 }, c.attack));
-                if let Some(back) = back {
-                    return t.pick_targeting(i, vec![back.at]);
-                }
-            }
-        }
         if let Some(i) = t.activate_from(ZEPHYROS, Location::Graveyard) {
             if let Some(at) = self.cheap_bounce(&ctx) {
                 return t.pick_targeting(i, vec![at]);
@@ -599,8 +513,7 @@ impl Strategy for Blackwing {
                     }
                 }
                 let pressure: i32 = targets.iter().take(2).map(|c| ctx.threat(c)).sum();
-                let wall = targets.iter().take(2).any(|c| c.at.location == Location::MonsterZone && ctx.threat(c) >= 1800 && !staples::battle_takes(t, c));
-                if ctx.my_turn() && ctx.main1() && pressure >= 3000 && (wall || !crate::trial::on("icarus-waits")) {
+                if ctx.my_turn() && ctx.main1() && pressure >= 3000 {
                     Response::targeting(40.0, targets.iter().take(2).map(|c| c.at).collect())
                 } else {
                     Response::no()
@@ -622,17 +535,6 @@ impl Strategy for Blackwing {
         let worth = value(self, &ctx, Some(code), view) as f64;
         if mine && t.decision.hint.is_gain() {
             return Some(worth + Self::search_bonus(&ctx, code) as f64);
-        }
-        // Allure of Darkness takes a second Sirocco, whom only a Tribute would
-        // bring; Kalut turns a battle from the hand, and Gale any other.
-        if crate::trial::on("allure-spares") && mine && member.at.location == Location::Hand && t.memory.last_activated == Some(staples::ALLURE_OF_DARKNESS) {
-            let siroccos = ctx.count_in(ctx.me, Location::Hand, SIROCCO);
-            return Some(-match code {
-                SIROCCO if siroccos >= 2 => 600.0,
-                KALUT | GALE => 2100.0,
-                ZEPHYROS => 1300.0,
-                _ => worth,
-            });
         }
         match t.memory.last_activated {
             Some(SIROCCO) | Some(BLIZZARD) if mine && t.decision.hint != Hint::Release => Some(worth),
@@ -658,25 +560,3 @@ impl Strategy for Blackwing {
     }
 }
 
-/// The battle worth of their best monster, where none of ours beats it.
-fn outclassed(ctx: &Ctx) -> Option<i32> {
-    let wall = ctx.monsters(ctx.opp).iter().filter(|c| c.position.face_up).map(|c| ctx.battle_stat(c)).max()?;
-    (wall >= ctx.my_best_attack()).then_some(wall)
-}
-
-/// The largest ATK a Synchro Monster of this Level has in our Extra Deck.
-fn synchro_attack(ctx: &Ctx, level: u32) -> Option<i32> {
-    ctx.pile(ctx.me, Location::Extra)
-        .into_iter()
-        .filter_map(|c| c.code)
-        .map(|code| ctx.data(code))
-        .filter(|d| d.is(crate::cards::types::SYNCHRO) && d.level == level)
-        .map(|d| d.attack)
-        .max()
-}
-
-/// Do their attacks leave us this many Life Points with nobody before us?
-fn afford(ctx: &Ctx, left: i32) -> bool {
-    let coming: i32 = ctx.monsters(ctx.opp).iter().map(|c| if c.position.face_up { c.attack.max(0) } else { 1000 }).sum();
-    ctx.my_lp() - coming >= left
-}

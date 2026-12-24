@@ -13,7 +13,7 @@
 
 use crate::agent::{value, Outcome, Response, Strategy, Turn};
 use crate::ctx::Ctx;
-use crate::model::{CardView, Choice, ChoiceKind, Hint, Location, Member, Phase, Position};
+use crate::model::{CardView, Choice, ChoiceKind, Location, Phase, Position};
 use crate::tactics::idle_body;
 
 pub const DECK: &str = "Gravekeeper's Tomb";
@@ -321,41 +321,6 @@ impl Strategy for Gravekeeper {
             PHARAOHS_TREASURE => Response::no(),
             _ => return None,
         })
-    }
-
-    /// A Royal Tribute that waits does so Set: one card more they must fear.
-    fn set_spell_trap(&self, t: &Turn, code: u32) -> Option<bool> {
-        (crate::trial::on("royal-set") && t.ctx.canonical(code) == ROYAL_TRIBUTE).then_some(true)
-    }
-
-    fn select(&self, t: &Turn, member: &Member) -> Option<f64> {
-        let ctx = t.ctx;
-        let brings = t.decision.hint == Hint::SpecialSummon
-            || (t.decision.hint == Hint::Target
-                && member.at.location == Location::Graveyard
-                && t.memory.last_activated.map(|c| ctx.canonical(c)) == Some(RITE_OF_SPIRIT));
-        if !crate::trial::on("grave-wall") || !brings || member.at.controller != ctx.me {
-            return None;
-        }
-        let code = ctx.canonical(member.code?);
-        let worth = value(self, &ctx, Some(code), None) as f64;
-        // On their turn what is brought is attacked first: the one that
-        // stands, or takes the attacker with it, before the one that acts.
-        let struck = ctx.battle_attacker().map(|a| a.at);
-        let attackers: Vec<i32> = ctx
-            .monsters(ctx.opp)
-            .into_iter()
-            .filter(|c| c.position.face_up && c.position.attack && Some(c.at) != struck)
-            .map(|c| c.attack)
-            .collect();
-        if ctx.my_turn() || ctx.phase() == Some(Phase::End) || attackers.is_empty() {
-            return None;
-        }
-        let best = attackers.iter().copied().max().unwrap_or(0);
-        let bonus = Self::bonus(&ctx);
-        let (attack, defense) = (ctx.data(code).attack + bonus, ctx.data(code).defense + bonus);
-        let stands = attack.max(defense);
-        Some(if attack > best || defense >= best { 20_000.0 + worth } else { stands as f64 })
     }
 
     fn option(&self, t: &Turn) -> Option<usize> {

@@ -149,10 +149,6 @@ impl<'a> Ctx<'a> {
         self.obs.life_points[self.opp as usize]
     }
 
-    pub fn standing(&self, code: u32) -> i32 {
-        if crate::trial::on("true-stats") { self.attack_once_up(code) } else { self.data(code).attack }
-    }
-
     /// The ATK a monster of ours has once it stands, Normal Summoned now:
     /// some are more than what is printed on them.
     pub fn attack_once_up(&self, code: u32) -> i32 {
@@ -237,16 +233,6 @@ impl<'a> Ctx<'a> {
                 crate::staples::ATTACK_LOCKS.contains(&code)
                     || code == knowledge::GRAVEKEEPERS_SERVANT && self.monsters_banished()
             })
-    }
-
-    /// What the deck opposite wins with, told by the cards it has shown: the
-    /// answer that can wait is kept for it.
-    pub fn their_bosses(&self) -> &'static [u32] {
-        let shown = |sets: &[u16]| {
-            self.monsters(self.opp).into_iter().filter(|c| c.position.face_up).chain(self.graveyard(self.opp)).chain(self.banished(self.opp))
-                .filter(|c| c.known()).any(|c| sets.iter().any(|s| self.view_data(c).in_set(*s)))
-        };
-        knowledge::BOSSES.iter().find(|(sets, _)| shown(sets)).map_or(&[], |(_, bosses)| bosses)
     }
 
     /// Their card keeps them from attacking us: it banishes what our

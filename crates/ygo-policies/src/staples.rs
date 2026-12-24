@@ -5,7 +5,6 @@ use crate::agent::{self, Hostile, Response, Strategy, Turn};
 use crate::cards::attributes;
 use crate::ctx::Ctx;
 use crate::model::{CardRef, CardView, ChainLink, Choice, ChoiceKind, Location, Phase};
-use crate::projection::{self, Use};
 
 pub const MYSTICAL_SPACE_TYPHOON: u32 = 5318639;
 pub const GIANT_TRUNADE: u32 = 42703248;
@@ -182,9 +181,9 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
             let outclassed = ctx.opp_best_attack() > ctx.my_best_attack();
             // One Set monster, and nothing in our hand to attack for it: it
             // would be a card for a card, and theirs the next move.
-            let lone_set = (s.patient() || crate::trial::on("hole-set")) && opp_monsters.len() == 1 && !opp_monsters[0].known() && {
+            let lone_set = s.patient() && opp_monsters.len() == 1 && !opp_monsters[0].known() && {
                 let ready: i32 = my_monsters.iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
-                let next = t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.standing(c)).max().unwrap_or(0);
+                let next = t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.data(c).attack).max().unwrap_or(0);
                 !ctx.main1() || ready + next < 1500
             };
             let ours = if s.holds_back() && !my_monsters.is_empty() { my_strength + 1200 } else { my_strength };
@@ -439,7 +438,7 @@ fn attack_is_coming(t: &Turn) -> bool {
             .hand()
             .iter()
             .filter(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).tributes() == 0)
-            .map(|c| ctx.standing(c.code.unwrap_or(0)))
+            .map(|c| ctx.view_data(c).attack)
             .max();
         attackers.extend(best_in_hand);
     }
@@ -558,11 +557,6 @@ pub fn chain<S: Strategy + ?Sized>(s: &S, t: &Turn, index: usize) -> Option<Resp
     if response.score > 0.0 && !blocked && not_worth_it(s, t, code) {
         return Some(Response::no());
     }
-    if !blocked && !ctx.wasted(code) && !ctx.my_turn() {
-        if let Some(judged) = projected(s, t, code, &response) {
-            return Some(judged);
-        }
-    }
     Some(if blocked || (response.score > 0.0 && ctx.wasted(code)) { Response::no() } else { response })
 }
 
@@ -581,7 +575,7 @@ pub fn battle_takes(t: &Turn, card: &CardView) -> bool {
             let summonable = data.is_monster()
                 && data.tributes() == 0
                 && (!ctx.my_turn() || t.choices().any(|(_, k)| k.kind == ChoiceKind::NormalSummon && k.at() == Some(c.at)));
-            summonable && beats(&CardView { position: crate::model::Position::FACE_UP_ATTACK, attack: ctx.standing(c.code.unwrap_or(0)), defense: data.defense, ..c.clone() })
+            summonable && beats(&CardView { position: crate::model::Position::FACE_UP_ATTACK, attack: data.attack, defense: data.defense, ..c.clone() })
         })
 }
 
@@ -617,11 +611,6 @@ fn opens_the_win(ctx: &Ctx, card: &CardView) -> bool {
     let alone = ctx.monsters(ctx.opp).iter().all(|c| c.at == card.at);
     let attack: i32 = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up).map(|c| c.attack.max(0)).sum();
     alone && attack > 0 && attack >= ctx.opp_lp()
-}
-
-/// Our Deck runs out before theirs, and soon: a card more is a turn less.
-pub fn thin_deck(ctx: &Ctx) -> bool {
-    ctx.deck_size(ctx.me) <= 10 && ctx.deck_size(ctx.me) <= ctx.deck_size(ctx.opp)
 }
 
 /// Banished, it comes back by itself at the end of the turn.
@@ -704,70 +693,6 @@ fn already_taken(ctx: &Ctx, card: &CardView) -> bool {
     })
 }
 
-/// What an answer of ours does to the board here, and the Life Points it
-/// costs: for the ones the projection judges.
-fn does(ctx: &Ctx, code: u32) -> Option<(Use, i32)> {
-    let summoned = || opponent_summoning(ctx).map(|(card, _)| card);
-    let attacker = || ctx.incoming_attack().map(|(card, _)| card);
-    let banishes = |card: &CardView| if comes_back(ctx, card) { Use::Holds(card.at) } else { Use::Takes(card.at) };
-    Some(match code {
-        TRAP_HOLE => (Use::Takes(summoned()?.at), 0),
-        BOTTOMLESS_TRAP_HOLE => (banishes(summoned()?), 0),
-        TORRENTIAL_TRIBUTE => summoned().map(|_| (Use::Everything, 0))?,
-        SOLEMN_WARNING => (Use::Takes(summoned()?.at), SOLEMN_WARNING_PRICE),
-        SOLEMN_JUDGMENT => (Use::Takes(summoned()?.at), ctx.my_lp() / 2),
-        MIRROR_FORCE => attacker().map(|_| (Use::Attackers, 0))?,
-        DIMENSIONAL_PRISON => (banishes(attacker()?), 0),
-        BOOK_OF_MOON | ENEMY_CONTROLLER => (Use::Holds(attacker()?.at), 0),
-        COMPULSORY_EVACUATION_DEVICE => (Use::Returns(attacker()?.at), 0),
-        _ => return None,
-    })
-}
-
-/// What our own cards on the chain are about to do.
-fn already_done(ctx: &Ctx) -> Vec<Use> {
-    let mut done = Vec::new();
-    for link in ctx.obs.chain.iter().filter(|link| link.controller == ctx.me) {
-        let code = ctx.canonical(link.code);
-        let aimed = link.targets.iter().filter(|at| at.controller == ctx.opp && at.location == Location::MonsterZone);
-        match code {
-            BOOK_OF_MOON | ENEMY_CONTROLLER => done.extend(aimed.map(|at| Use::Holds(*at))),
-            COMPULSORY_EVACUATION_DEVICE => done.extend(aimed.map(|at| Use::Returns(*at))),
-            _ if DESTROYS_ITS_TARGETS.contains(&code) || TAKES_ITS_TARGET.contains(&code) => done.extend(aimed.map(|at| Use::Takes(*at))),
-            _ => done.extend(does(ctx, code).map(|(one, _)| one)),
-        }
-    }
-    done
-}
-
-/// An answer judged by the board it leaves ([`crate::projection`]): used when
-/// it adds more than the card is worth kept, the one that adds most first.
-/// `None`: a card or a moment it does not judge.
-fn projected<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32, today: &Response) -> Option<Response> {
-    let ctx = t.ctx;
-    // What the Solemn cards answer today is worth it (measured): the
-    // projection only finds them more to answer.
-    let more = matches!(code, SOLEMN_WARNING | SOLEMN_JUDGMENT) && today.score <= 0.0 && crate::trial::on("project-more");
-    if !more || !s.allow_staple(t, code) {
-        return None;
-    }
-    // An activation is another matter: there the answer saves what it takes.
-    if !matches!(t.hostile_top(), Hostile::No) {
-        return None;
-    }
-    let (card, price) = does(&ctx, code)?;
-    if ctx.my_lp() <= price || opponent_summoning(&ctx).map_or(false, |(c, _)| answered_free(s, t, c)) {
-        return None;
-    }
-    let kept = agent::value(s, &ctx, Some(code), None) * 8 / 10;
-    let gain = projection::gain(s, t, &already_done(&ctx), card, price) - kept;
-    if gain <= 0 {
-        return Some(Response::no());
-    }
-    let score = 50.0 + (gain as f64 / 100.0).min(49.0);
-    Some(Response::new(score))
-}
-
 /// Answers that hold an attacker for a turn, and leave it on the field.
 const HOLDS_AN_ATTACKER: &[u32] = &[BOOK_OF_MOON, ENEMY_CONTROLLER];
 
@@ -775,32 +700,31 @@ const HOLDS_AN_ATTACKER: &[u32] = &[BOOK_OF_MOON, ENEMY_CONTROLLER];
 /// not what something else of ours takes for nothing.  All of it gives way
 /// when the duel is at stake.
 fn not_worth_it<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
-    let on = |name: &str| s.patient() || crate::trial::on(name);
+    if !s.patient() {
+        return false;
+    }
     let ctx = t.ctx;
     // A monster being Summoned.
     if matches!(code, TRAP_HOLE | BOTTOMLESS_TRAP_HOLE | TORRENTIAL_TRIBUTE) {
         let Some((card, _)) = opponent_summoning(&ctx) else { return false };
-        if on("one-answer") && already_taken(&ctx, card) {
+        if already_taken(&ctx, card) {
             return true;
         }
         if at_stake(&ctx, None) || opens_the_win(&ctx, card) {
             return false;
         }
         let alone = code != TORRENTIAL_TRIBUTE || ctx.monsters(ctx.opp).len() == 1;
-        if on("comes-back") && code == BOTTOMLESS_TRAP_HOLE && comes_back(&ctx, card) {
+        if code == BOTTOMLESS_TRAP_HOLE && comes_back(&ctx, card) {
             return true;
         }
-        if crate::trial::on("boss-waits") && code == BOTTOMLESS_TRAP_HOLE && boss_to_come(&ctx, card) {
-            return true;
-        }
-        return on("fodder") && alone && !does_more(&ctx, card) && battle_takes(t, card);
+        return alone && !does_more(&ctx, card) && battle_takes(t, card);
     }
     // An attack.
     let Some((attacker, target)) = ctx.incoming_attack() else { return false };
     if !(ONE_ATTACKER.contains(&code) || code == MIRROR_FORCE) {
         return false;
     }
-    if on("one-answer") && already_taken(&ctx, attacker) {
+    if already_taken(&ctx, attacker) {
         return true;
     }
     if at_stake(&ctx, Some(attacker)) || opens_the_win(&ctx, attacker) {
@@ -814,31 +738,19 @@ fn not_worth_it<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
         let hit = ctx.monsters(ctx.opp).into_iter().filter(|c| c.position.attack && ctx.reaches(c, MIRROR_FORCE, false, true));
         let worth: i32 = hit.clone().map(|c| ctx.sweep_worth(c)).sum();
         let several = hit.count() >= 2 && worth >= 2500;
-        return on("mirror-worth") && !several && (!hurts || small || ctx.sweep_worth(attacker) < 1900 && lost < 1500);
+        return !several && (!hurts || small || ctx.sweep_worth(attacker) < 1900 && lost < 1500);
     }
-    if on("comes-back") && code == DIMENSIONAL_PRISON && comes_back(&ctx, attacker) && lost < 1500 {
-        return true;
-    }
-    if crate::trial::on("boss-waits") && code == DIMENSIONAL_PRISON && lost < 1900 && boss_to_come(&ctx, attacker) {
+    if code == DIMENSIONAL_PRISON && comes_back(&ctx, attacker) && lost < 1500 {
         return true;
     }
     // Of the answers offered, one that holds the attacker for a turn goes to
     // the weaker attacker: the one that takes it is kept for the stronger.
-    if on("cheap-first") && !HOLDS_AN_ATTACKER.contains(&code) {
+    if !HOLDS_AN_ATTACKER.contains(&code) {
         let holder = t.choices().any(|(_, c)| c.kind == ChoiceKind::Activate && c.code().map_or(false, |k| HOLDS_AN_ATTACKER.contains(&ctx.canonical(k))));
         let stronger = ctx.monsters(ctx.opp).into_iter().any(|c| c.at != attacker.at && c.position.face_up && c.attack > attacker.attack);
         return holder && attacker.position.face_up && (stronger || ctx.threat(attacker) < 1900);
     }
     false
-}
-
-/// This is not what their deck wins with, and that is still to come: with
-/// one such answer of ours Set, and time to wait, it is kept.
-fn boss_to_come(ctx: &Ctx, card: &CardView) -> bool {
-    let bosses = ctx.their_bosses();
-    let boss = card.code.map_or(false, |c| bosses.contains(&ctx.canonical(c)));
-    let answers = ctx.set_backrow(ctx.me).iter().filter(|c| c.code.map_or(false, |k| [BOTTOMLESS_TRAP_HOLE, DIMENSIONAL_PRISON].contains(&ctx.canonical(k)))).count();
-    !bosses.is_empty() && !boss && card.attack < 2300 && answers < 2 && ctx.my_lp() > 4000
 }
 
 /// What Torrential Tribute would take from them, less what it takes from us.
@@ -962,8 +874,6 @@ fn saved_face_down<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<CardRef> {
     let worth = |c: &&CardView| agent::value(s, &ctx, None, Some(*c));
     let reached = match code {
         MIRROR_FORCE | BOTTOMLESS_TRAP_HOLE | TRAP_HOLE => ours.into_iter().filter(|c| c.position.face_up && doomed(&ctx, link, c.at)).collect::<Vec<_>>(),
-        // A monster turned face-down no longer attacks: Prison finds nothing.
-        DIMENSIONAL_PRISON if crate::trial::on("book-prison") => ours.into_iter().filter(|c| c.position.face_up && link.targets.contains(&c.at)).collect(),
         SMASHING_GROUND | FISSURE if ours.iter().filter(|c| c.position.face_up).count() == 1 => ours.into_iter().filter(|c| c.position.face_up).collect(),
         _ => return None,
     };
@@ -1052,9 +962,6 @@ fn judgment<S: Strategy + ?Sized>(s: &S, t: &Turn, spent: Option<CardRef>) -> Re
             return Response::new(90.0);
         }
     }
-    // Life Points count for less than cards while there are many of them.
-    let light = crate::trial::on("judgment-light") && ctx.my_lp() >= 5000;
-    let price = if light { price * 6 / 10 } else { price };
     let worth = match t.hostile_top() {
         // A Spell or Trap: what it would take from us is worth the price,
         // and more than the Trap we give for it.
@@ -1196,24 +1103,6 @@ fn chain_response<S: Strategy + ?Sized>(s: &S, t: &Turn, index: usize) -> Option
             let weakest = mine.iter().map(|c| ctx.battle_stat(c)).min().unwrap_or(0);
             let dangerous: Vec<_> = attackers.iter().filter(|c| mine.is_empty() || c.attack > weakest).collect();
             let damage: i32 = if mine.is_empty() { dangerous.iter().map(|c| c.attack).sum() } else { 0 };
-            // It saves one battle, whichever: it waits for one that costs
-            // more than a card, and leaves a single attacker to the Traps
-            // that take it away.
-            if crate::trial::on("roar-waits") && !dangerous.is_empty() {
-                let mut falls: Vec<i32> = mine
-                    .iter()
-                    .filter(|c| attackers.iter().any(|a| a.attack > ctx.battle_stat(c)))
-                    .map(|c| agent::value(s, &ctx, None, Some(c)))
-                    .collect();
-                falls.sort_unstable_by(|a, b| b.cmp(a));
-                let lost: i32 = falls.iter().take(attackers.len()).sum();
-                let hurt = damage_to_come(&ctx, None);
-                let other = ctx.spell_traps(me).iter().any(|c| matches!(c.code.map(|k| ctx.canonical(k)), Some(DIMENSIONAL_PRISON | MIRROR_FORCE)));
-                let enough = hurt >= ctx.my_lp() || hurt >= 3000 || lost >= 3000 || !other && (lost >= 1500 || hurt >= 1500 && ctx.my_lp() <= 4000);
-                if !enough {
-                    return Some(Response::no());
-                }
-            }
             if !dangerous.is_empty() && (damage >= 1500 || !mine.is_empty()) {
                 Response::new(30.0)
             } else {
@@ -1243,12 +1132,8 @@ fn chain_response<S: Strategy + ?Sized>(s: &S, t: &Turn, index: usize) -> Option
                 .into_iter()
                 .filter(|c| ctx.view_data(c).is_monster())
                 .max_by_key(|c| ctx.view_data(c).attack);
-            let in_time = |b: &CardView| {
-                let Some((attacker, target)) = incoming else { return false };
-                !crate::trial::on("call-worth") || (ctx.attack_hurts(attacker, target) && ctx.view_data(b).attack > attacker.attack)
-            };
             match best {
-                Some(b) if end_of_their_turn || in_time(b) => Response::targeting(25.0, vec![b.at]),
+                Some(b) if end_of_their_turn || incoming.is_some() => Response::targeting(25.0, vec![b.at]),
                 _ => Response::no(),
             }
         }

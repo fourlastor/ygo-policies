@@ -78,8 +78,7 @@ impl Strategy for Machina {
         if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(CYBER_DRAGON), Some(Location::Hand)).filter(|_| !crate::staples::hole_first(t, 2100)) { return t.pick(i); }
         // The shared summon order deploys a Gadget / Gearframe and resolves
         // its search before paying Fortress's discard cost.
-        let thin = crate::trial::on("thin-deck") && crate::staples::thin_deck(&ctx);
-        if ctx.main1() && t.has(ChoiceKind::EnterBattle) && ctx.deck_size(ctx.me) > 6 && !thin {
+        if ctx.main1() && t.has(ChoiceKind::EnterBattle) && ctx.deck_size(ctx.me) > 6 {
             if let Some(i) = t.activate_from(CARD_TROOPER, Location::MonsterZone) { return t.pick(i); }
         }
         // Limiter Removal: doubled Machines on an open field.
@@ -90,10 +89,7 @@ impl Strategy for Machina {
                 .filter(|c| ctx.can_attack(c))
                 .map(|c| if Self::is_machine(&ctx, c) { 2 * c.attack } else { c.attack })
                 .sum();
-            // With Set cards of theirs in the way it waits for the Damage Step:
-            // doubled Machines are all lost when the attack is stopped.
-            let waits = crate::trial::on("limiter-late") && !ctx.set_backrow(ctx.opp).is_empty();
-            if doubled >= ctx.opp_lp() && !waits {
+            if doubled >= ctx.opp_lp() {
                 if let Some(i) = t.activate(LIMITER_REMOVAL) {
                     return t.pick(i);
                 }
@@ -163,9 +159,6 @@ impl Strategy for Machina {
             }
             (ChoiceKind::NormalSummon, MACHINA_GEARFRAME) => Some(1900.0),
             (ChoiceKind::NormalSummon, CARD_TROOPER) if ctx.graveyard(ctx.me).iter().all(|c| !ctx.is(c, MACHINA_FORTRESS)) => Some(1500.0),
-            // With nothing of theirs to banish he would banish one of ours,
-            // himself perhaps.
-            (_, CAIUS) if crate::trial::on("caius-target") && ctx.monsters(ctx.opp).is_empty() && ctx.spell_traps(ctx.opp).is_empty() => None,
             // After the Gadgets: Cyber Dragon has fought, and Caius takes a card.
             (ChoiceKind::NormalSummon, CAIUS)
                 if ctx.monsters(ctx.opp).len() + ctx.spell_traps(ctx.opp).len() > 0
@@ -180,16 +173,6 @@ impl Strategy for Machina {
             }
             _ => return None,
         })
-    }
-
-    /// What a Gadget finds for a full hand is discarded at the end of the
-    /// turn; and with the Deck running out no card is taken from it.
-    fn yes_no(&self, t: &Turn) -> Option<bool> {
-        let ctx = t.ctx;
-        let code = ctx.canonical(t.decision.subject?);
-        let gadget = matches!(code, RED_GADGET | GREEN_GADGET | YELLOW_GADGET);
-        let declines = gadget && ctx.hand_size(ctx.me) >= 6 || (gadget || code == MACHINA_GEARFRAME) && crate::staples::thin_deck(&ctx);
-        (crate::trial::on("thin-deck") && ctx.my_turn() && declines).then_some(false)
     }
 
     fn holds_back(&self) -> bool {
@@ -226,27 +209,6 @@ impl Strategy for Machina {
             MACHINA_GEARFRAME | MACHINA_PEACEKEEPER if choice.at().map_or(false, |a| a.location == Location::SpellTrapZone) => Response::no(),
             // Our only Machine, about to be lost in battle, takes its attacker
             // with it: doubled it would be gone at the end of the turn as well.
-            // In the Damage Step of ours, once nothing can stop it: as late as
-            // it still ends the duel.
-            LIMITER_REMOVAL if ctx.my_turn() => {
-                let Some(attacker) = ctx.battle_attacker().filter(|c| c.at.controller == ctx.me && ctx.phase().map_or(false, |p| p.is_damage_step())) else { return Some(Response::no()) };
-                let twice = |c: &CardView| if Self::is_machine(&ctx, c) { 2 * c.attack } else { c.attack };
-                let hit = |attack: i32| match ctx.battle_target() {
-                    None => attack,
-                    Some(target) if target.position.attack => (attack - target.attack).max(0),
-                    Some(_) => 0,
-                };
-                let open = match ctx.battle_target() {
-                    None => true,
-                    Some(target) => ctx.monsters(ctx.opp).len() == 1 && twice(attacker) > ctx.battle_stat(target),
-                };
-                let rest: Vec<&CardView> = ctx.monsters(ctx.me).into_iter().filter(|c| c.at != attacker.at && ctx.can_attack(c)).collect();
-                let after = |f: &dyn Fn(&CardView) -> i32| if open { rest.iter().map(|c| f(c)).sum::<i32>() } else { 0 };
-                let plain = hit(attacker.attack) + after(&|c| c.attack);
-                let all = hit(twice(attacker)) + after(&twice);
-                let later = !rest.is_empty() && hit(attacker.attack) + after(&twice) >= ctx.opp_lp();
-                if crate::trial::on("limiter-late") && plain < ctx.opp_lp() && all >= ctx.opp_lp() && !later { Response::new(95.0) } else { Response::no() }
-            }
             LIMITER_REMOVAL => match ctx.incoming_attack() {
                 Some((attacker, Some(target)))
                     if Self::is_machine(&ctx, target)

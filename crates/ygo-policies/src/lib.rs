@@ -18,10 +18,8 @@ pub mod generic;
 pub mod knowledge;
 pub mod lethal;
 pub mod model;
-pub mod projection;
 pub mod staples;
 pub mod tactics;
-pub mod trial;
 
 pub use agent::{Agent, Policy, Strategy};
 pub use cards::{CardData, CardDatabase};

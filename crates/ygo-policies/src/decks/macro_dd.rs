@@ -23,12 +23,6 @@ const RETURN: u32 = 27174286;
 pub struct MacroDd;
 
 impl MacroDd {
-    /// Nobody can attack yet, or each of theirs stands up to this ATK.
-    fn nothing_to_beat(ctx: &Ctx, attack: i32) -> bool {
-        let theirs = ctx.monsters(ctx.opp);
-        ctx.obs.turn == 1 || (!theirs.is_empty() && theirs.iter().all(|c| c.known() && ctx.battle_stat(c) >= attack))
-    }
-
     fn monarch_target(ctx: &Ctx) -> bool {
         !ctx.monsters(ctx.opp).is_empty() || !ctx.spell_traps(ctx.opp).is_empty()
     }
@@ -126,7 +120,7 @@ impl Strategy for MacroDd {
             ChoiceKind::SpecialSummon,
             Some(CYBER_DRAGON),
             Some(Location::Hand),
-        ).filter(|_| !(crate::trial::on("macro-hole") && staples::hole_first(t, 2100))) {
+        ) {
             return t.pick(i);
         }
         if !ctx.monsters_banished() && !Self::locks_us(&ctx) {
@@ -176,11 +170,6 @@ impl Strategy for MacroDd {
             (ChoiceKind::NormalSummon, SCOUT) if ctx.monsters_banished() => Some(1000.0),
             (ChoiceKind::SetMonster, SCOUT) if !ctx.monsters_banished() => Some(200.0),
             (_, SCOUT) => None,
-            // Set she takes along what attacks her, for no Life Points, or is
-            // the Monarch's Tribute next turn: she attacks only what she beats.
-            (kind, WARRIOR_LADY | ASSAILANT) if crate::trial::on("lady-waits") && Self::nothing_to_beat(&ctx, ctx.data(code).attack) => {
-                (kind == ChoiceKind::SetMonster).then_some(if ctx.opp_best_attack() >= 2400 { 2300.0 } else { 1850.0 })
-            }
             (ChoiceKind::NormalSummon, WARRIOR_LADY | ASSAILANT) => {
                 Some(if ctx.opp_best_attack() >= 2400 {
                     2300.0

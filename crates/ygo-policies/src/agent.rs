@@ -381,7 +381,7 @@ pub trait Strategy: Send {
     /// beside two that win as fast ([`tactics::enough`]), and no Dark Hole
     /// over a field of ours that is nearly as good as theirs.
     fn holds_back(&self) -> bool {
-        crate::trial::on("holds-back")
+        false
     }
     /// A Set monster is turned up for the Synchro Monster it makes.
     fn flips_for_synchro(&self) -> bool {
@@ -393,7 +393,7 @@ pub trait Strategy: Send {
     }
     /// Monster Reborn waits for more than an ordinary body.
     fn saves_reborn(&self) -> bool {
-        crate::trial::on("reborn-worth")
+        false
     }
     /// Contextual Extra Deck summon score in the same units as `value`.
     /// `None` preserves the shared timing and ranking; `Some(None)` declines
@@ -777,28 +777,8 @@ fn position<S: Strategy>(s: &S, t: &Turn) -> Option<usize> {
     let ctx = t.ctx;
     let preferred = s.position(t, code).unwrap_or_else(|| {
         let data = ctx.data(code);
-        // A small monster in Attack Position does little this turn, and lets
-        // their attackers through next turn: it stands in Defense Position
-        // unless its attack ends the duel.
-        if crate::trial::on("weak-defends") && data.attack < 1000 && data.attack <= data.defense {
-            let ours: i32 = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack.max(0)).sum();
-            let ends = ctx.my_turn() && ctx.main1() && ctx.monsters(ctx.opp).is_empty() && ours + data.attack >= ctx.opp_lp();
-            if !ends {
-                return Position::FACE_UP_DEFENSE;
-            }
-        }
-        // Each of theirs falls to one of ours this turn, and one is left: the
-        // one that comes attacks with them.
-        let along = || {
-            let mut ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).collect();
-            ours.push(data.attack);
-            let mut theirs: Vec<i32> = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).collect();
-            ours.sort_unstable_by(|a, b| b.cmp(a));
-            theirs.sort_unstable_by(|a, b| b.cmp(a));
-            ctx.my_turn() && ctx.main1() && ctx.obs.turn != 1 && data.attack >= 1000 && ours.len() > theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| a > b)
-        };
-        let attack = ctx.standing(code);
-        if attack >= ctx.opp_best_attack() || ctx.monsters(ctx.opp).is_empty() || crate::trial::on("attacks-along") && along() {
+        let attack = data.attack;
+        if attack >= ctx.opp_best_attack() || ctx.monsters(ctx.opp).is_empty() {
             Position::FACE_UP_ATTACK
         } else if data.defense > attack {
             Position::FACE_UP_DEFENSE

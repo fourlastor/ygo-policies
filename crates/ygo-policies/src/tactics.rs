@@ -38,15 +38,6 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
         if choice.kind == ChoiceKind::NormalSummon && enough(s, t, code) {
             continue;
         }
-        // The last zone is for what a card of ours may bring: a body that
-        // beats nothing does not take it.
-        if crate::trial::on("leaves-room") && ctx.obs.turn > 12 && ctx.monsters(ctx.me).len() >= 4 && ctx.data(code).tributes() == 0 {
-            let fights = choice.kind == ChoiceKind::NormalSummon && ctx.main1() && t.has(ChoiceKind::EnterBattle)
-                && (opp_empty || ctx.monsters(ctx.opp).iter().any(|c| c.known() && ctx.data(code).attack > if c.position.attack { c.attack } else { c.defense }));
-            if !fights {
-                continue;
-            }
-        }
         let score = match s.summon_score(t, choice) {
             Some(None) => continue,
             Some(Some(score)) => score,
@@ -72,9 +63,6 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
                 let face_up_ok = attack >= threat || opp_empty || attacker;
                 if choice.kind == ChoiceKind::SetMonster {
                     if face_up_ok && !flip {
-                        continue;
-                    }
-                    if !flip && crate::trial::on("hold-back") && idle_body(&ctx, data.defense) {
                         continue;
                     }
                     data.defense as f64 - 500.0 + if flip { 900.0 } else { 0.0 }
@@ -183,33 +171,7 @@ pub fn outgrown<S: Strategy + ?Sized>(s: &S, t: &Turn) -> bool {
             .map(|i| t.choice(i))
             .filter(|c| c.kind == ChoiceKind::NormalSummon)
             .and_then(|c| c.code())
-            .map_or(false, |code| ctx.standing(code) > ctx.battle_stat(theirs[0]))
-}
-
-/// Each of theirs falls to one of ours this turn: the bodies attack first, and
-/// are one monster after the battle.
-pub fn fights_first(t: &Turn) -> bool {
-    crate::trial::on("fuse-after") && each_falls(t)
-}
-
-/// In Main Phase 1, with the attack ahead: their monsters fall one by one to
-/// those of ours that stand.
-pub fn each_falls(t: &Turn) -> bool {
-    let ctx = t.ctx;
-    if !ctx.main1() || !t.has(ChoiceKind::EnterBattle) || !ctx.attack_locks().is_empty() {
-        return false;
-    }
-    let mut ours: Vec<i32> = ctx.monsters(ctx.me).iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).collect();
-    let mut theirs: Vec<i32> = ctx.monsters(ctx.opp).iter().map(|c| if c.known() { ctx.battle_stat(c) } else { 1500 }).collect();
-    ours.sort_unstable_by(|a, b| b.cmp(a));
-    theirs.sort_unstable_by(|a, b| b.cmp(a));
-    !theirs.is_empty() && ours.len() >= theirs.len() && ours.iter().zip(&theirs).all(|(a, b)| a > b)
-}
-
-/// Does it do its work when it comes, or before the battle: Brionac, Trishula,
-/// Black Rose Dragon, Scrap Dragon, Hyunlei, Shi En?
-fn works_before_battle(code: u32) -> bool {
-    matches!(code, 50321796 | 52687916 | 73580471 | 76774528 | 2203790 | 29981921)
+            .map_or(false, |code| ctx.data(code).attack > ctx.battle_stat(theirs[0]))
 }
 
 /// Generic Extra Deck summon: take the strongest one when it helps.
@@ -229,7 +191,6 @@ pub fn extra_deck_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize>
         let choice = t.choice(i);
         let permission = s.special_summon(t, choice);
         if permission == Some(false) { continue; }
-        if permission != Some(true) && fights_first(t) && !works_before_battle(ctx.canonical(choice.code().unwrap_or(0))) { continue; }
         let score = match s.extra_summon_score(t, choice) {
             Some(None) => continue,
             Some(Some(score)) => Some(score),
@@ -293,14 +254,7 @@ pub fn reposition<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
 
 pub fn set_spell_trap<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
     let ctx = t.ctx;
-    // With all five zones taken no Spell of the hand can be played, and what
-    // was Set may stay there for the whole duel: one stays free.
-    let taken = ctx.spell_traps(ctx.me).iter().filter(|c| c.at.sequence < 5).count();
-    let spells = ctx.hand().iter().any(|c| ctx.view_data(c).is_spell());
-    if crate::trial::on("spell-room") && ctx.obs.turn > 12 && taken >= 4 && (spells || ctx.hand_size(ctx.me) <= 6) {
-        return None;
-    }
-    let answers = t.find_where(|c| {
+    t.find_where(|c| {
         if c.kind != ChoiceKind::SetSpellTrap {
             return false;
         }
@@ -308,22 +262,6 @@ pub fn set_spell_trap<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
         let data = ctx.data(code);
         s.set_spell_trap(t, code)
             .unwrap_or(data.is_trap() || data.is(types::QUICKPLAY))
-    });
-    if answers.is_some() || !crate::trial::on("bluff-sets") {
-        return answers;
-    }
-    // A Spell that waits does so Set: it can be played from there, and until
-    // then it is one more card they must fear and one more their removal may
-    // hit.  A zone stays free for what is drawn.
-    if taken >= 4 {
-        return None;
-    }
-    t.find_where(|c| {
-        c.kind == ChoiceKind::SetSpellTrap
-            && c.code().map_or(false, |code| {
-                let data = ctx.data(code);
-                data.is_spell() && !data.is(types::FIELD) && s.set_spell_trap(t, code) != Some(false)
-            })
     })
 }
 

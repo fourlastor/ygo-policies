@@ -130,7 +130,7 @@ pub fn idle<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
         .filter(|(_, c)| c.kind == ChoiceKind::NormalSummon)
         .filter_map(|(i, c)| c.code().map(|code| (i, code)))
         .filter(|(_, code)| ctx.data(*code).tributes() == 0)
-        .map(|(i, code)| (ctx.standing(code), i))
+        .map(|(i, code)| (ctx.data(code).attack, i))
         .collect();
     summons.sort_unstable_by(|a, b| b.cmp(a));
     for (attack, i) in summons.into_iter().take(1) {

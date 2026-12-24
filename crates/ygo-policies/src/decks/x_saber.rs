@@ -97,32 +97,6 @@ impl XSaber {
         }
     }
 
-    /// One for One gives a body of 200 ATK for two cards: when it is the
-    /// second for the Faultroll of the hand, or completes a Synchro, or when
-    /// Ragigura brings back a better card than the one it cost.
-    fn one_leads(&self, t: &Turn) -> bool {
-        let ctx = t.ctx;
-        let set = t
-            .choices()
-            .filter(|(_, c)| c.kind == ChoiceKind::ChangePosition && t.view(c).map_or(false, |v| !v.position.face_up && Self::is_x_saber(&ctx, v)))
-            .count();
-        let summons: Vec<_> = t
-            .choices()
-            .filter(|(_, c)| c.kind == ChoiceKind::NormalSummon)
-            .filter_map(|(_, c)| c.code())
-            .map(|code| ctx.data(ctx.canonical(code)))
-            .filter(|d| d.in_set(SET_X_SABER) && d.tributes() == 0)
-            .collect();
-        let key = ctx.in_hand(FAULTROLL) && Self::x_sabers_up(&ctx) + set + usize::from(!summons.is_empty()) >= 1;
-        let field = ctx.monsters(ctx.me).into_iter().filter(|c| c.position.face_up).map(|c| (ctx.view_data(c).is_tuner(), c.level));
-        let hand = summons.iter().map(|d| (d.is_tuner(), d.level));
-        // Ragigura is no Tuner, Palomuro is one; both have Level 1.
-        let synchro = field.chain(hand).any(|(_, level)| tactics::synchro_worth(self, &ctx, level + 1).map_or(false, |w| w >= 2200));
-        let back = !ctx.valley()
-            && ctx.graveyard(ctx.me).iter().any(|c| Self::is_x_saber(&ctx, c) && ctx.view_data(c).is_monster() && value(self, &ctx, None, Some(c)) >= 2100);
-        key || synchro || back
-    }
-
     /// Two face-up bodies this turn for the Faultroll of the hand.
     fn faultroll_at_hand(t: &Turn) -> bool {
         let ctx = t.ctx;
@@ -199,7 +173,7 @@ impl Strategy for XSaber {
             }
         }
         // Ragigura or Palomuro starts the engine without spending the Normal Summon.
-        if let Some(i) = t.activate(ONE_FOR_ONE).filter(|_| ctx.obs.turn != 1 && !(crate::trial::on("one-worth") && !self.one_leads(t))) {
+        if let Some(i) = t.activate(ONE_FOR_ONE).filter(|_| ctx.obs.turn != 1) {
             return t.pick(i);
         }
         // Faultroll as soon as two X-Sabers stand, and its revival every turn.
@@ -215,12 +189,7 @@ impl Strategy for XSaber {
         }
         // Saber Slash: one face-up card per Attack Position X-Saber (all theirs).
         let slashers = ctx.monsters(ctx.me).iter().filter(|c| c.position.face_up && c.position.attack && Self::is_x_saber(&ctx, c)).count();
-        // Not for a card the battle takes, nor for a Spell that does little.
-        let theirs = ctx.monsters(ctx.opp).into_iter().filter(|c| c.position.face_up);
-        let worth = theirs.filter(|c| ctx.battle_stat(c) >= ctx.my_best_attack() || ctx.threat(c) >= 2600).count()
-            + ctx.spell_traps(ctx.opp).iter().filter(|c| c.position.face_up && ctx.threat(c) >= 1500).count();
-        let slash = !crate::trial::on("slash-worth") || worth >= 1 || (slashers >= 2 && Self::their_face_up_cards(&ctx) >= 2);
-        if slash && slashers >= 1 && Self::their_face_up_cards(&ctx) >= slashers {
+        if slashers >= 1 && Self::their_face_up_cards(&ctx) >= slashers {
             if let Some(i) = t.activate(SABER_SLASH) {
                 return t.pick(i);
             }
@@ -246,19 +215,6 @@ impl Strategy for XSaber {
         None
     }
 
-    /// With a wall to stand behind, Dark Hole waits for the second monster.
-    fn allow_staple(&self, t: &Turn, code: u32) -> bool {
-        let ctx = t.ctx;
-        if !(code == crate::staples::DARK_HOLE && crate::trial::on("hole-waits")) || ctx.monsters(ctx.opp).len() != 1 {
-            return true;
-        }
-        let wall = |c: &CardView| ctx.is(c, PASHUUL) || (ctx.is(c, EMMERSBLADE) && !ctx.monsters_banished());
-        let stands = ctx.monsters(ctx.me).into_iter().any(|c| !c.position.attack && wall(c));
-        let hand = t.has(ChoiceKind::SetMonster) && ctx.hand().into_iter().any(wall);
-        let big = ctx.monsters(ctx.opp).iter().any(|c| ctx.battle_stat(c) >= 2400);
-        !(stands || hand) || big || ctx.my_lp() <= 3000
-    }
-
     fn summon_score(&self, t: &Turn, choice: &Choice) -> Option<Option<f64>> {
         let ctx = t.ctx;
         let code = ctx.canonical(choice.code()?);
@@ -275,11 +231,7 @@ impl Strategy for XSaber {
                 .map(|c| ctx.view_data(c).attack)
                 .max()
                 .unwrap_or(0);
-            let mut best = ctx.monsters(ctx.opp).iter().filter(|c| c.position.face_up || c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
-            // A Set monster he does not know is one 1,300 ATK may not beat.
-            if crate::trial::on("wall-first") && ctx.monsters(ctx.opp).iter().any(|c| !c.position.face_up && !c.known()) {
-                best = best.max(1400);
-            }
+            let best = ctx.monsters(ctx.opp).iter().filter(|c| c.position.face_up || c.known()).map(|c| ctx.battle_stat(c)).max().unwrap_or(0);
             // Saber Hole asks for a face-up X-Saber, and one of ours that
             // beats theirs, or a Synchro at hand, does more than a wall.
             let hole = ctx.hand().into_iter().chain(ctx.spell_traps(ctx.me)).any(|c| ctx.is(c, SABER_HOLE)) && up == 0;
@@ -289,10 +241,7 @@ impl Strategy for XSaber {
                 .into_iter()
                 .any(|c| ctx.view_data(c).is_tuner() && ctx.view_data(c).tributes() == 0 && tactics::synchro_with_tuner(self, &ctx, ctx.view_data(c).level).is_some());
             let key = faultroll && ctx.monsters(ctx.me).iter().any(|c| Self::is_x_saber(&ctx, c));
-            // Into two Set cards the first body is the one that brings another
-            // when it falls; the attackers come two at a time.
-            let traps = crate::trial::on("saber-patience") && ctx.monsters(ctx.me).is_empty() && ctx.set_backrow(ctx.opp).len() >= 2;
-            if !hole && !stands && !synchro && !key && (ctx.obs.turn == 1 || best >= best_in_hand.max(1) || traps) {
+            if !hole && !stands && !synchro && !key && (ctx.obs.turn == 1 || best >= best_in_hand.max(1)) {
                 return Some(Some(2380.0));
             }
             // Still a better body to leave Set than Pashuul.
@@ -360,15 +309,6 @@ impl Strategy for XSaber {
             // Something to turn up next turn; in the Graveyard it comes back
             // when another Saber falls.
             (ChoiceKind::SetMonster, PALOMURO) if (ctx.monsters(ctx.me).is_empty() || faultroll) => Some(1000.0),
-            // Before an attacker none of ours beats, Pashuul stands where the
-            // others fall.
-            (ChoiceKind::SetMonster, PASHUUL) if crate::trial::on("wall-first") && ctx.opp_best_attack() >= 1600 && {
-                let ours = ctx.hand().into_iter().filter(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).tributes() == 0).map(|c| ctx.view_data(c).attack).max().unwrap_or(0);
-                ctx.opp_best_attack() >= ours.max(ctx.my_best_attack())
-            } => Some(2050.0),
-            // Or into two Set cards, while nothing of ours stands.
-            (ChoiceKind::SetMonster, PASHUUL) if crate::trial::on("saber-patience") && ctx.monsters(ctx.me).is_empty() && ctx.set_backrow(ctx.opp).len() >= 2
-                && !ctx.in_hand(FAULTROLL) => Some(2050.0),
             // Battle protection buys time until Pashuul can become Synchro material.
             (ChoiceKind::SetMonster, PASHUUL) => Some(1600.0),
             (ChoiceKind::SetMonster, EMMERSBLADE) if ctx.opp_best_attack() > 1300 => Some(1500.0),
