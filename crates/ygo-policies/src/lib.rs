@@ -1833,6 +1833,28 @@ mod tests {
         assert_eq!(crate::registry::create("six-samurai", db).unwrap().choose(&obs, &idle(SHINAI)), 1);
     }
 
+    /// Some monsters are more on the field than what is printed on them: they
+    /// attack what they beat there, instead of being Set.
+    #[test]
+    fn a_monster_is_weighed_by_the_attack_it_has_once_it_stands() {
+        use crate::cards::types;
+        const COMMANDANT: u32 = 17393207;
+        const NECROVALLEY: u32 = 47355498;
+        const GARSEM: u32 = 77330185;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(COMMANDANT, 4, 1600, 1500, 0x2e), creature(GARSEM, 4, 1400, 400, 0x100d), printed(NECROVALLEY, types::SPELL | types::FIELD, 0)].into_iter().collect(),
+        ));
+        let idle = |code| decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SetMonster, code, 0), from_hand(ChoiceKind::NormalSummon, code, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut obs = observation();
+        obs.turn = 5;
+        // 2,100 under Necrovalley, over 1,800.
+        obs.cards = vec![card(0, Location::Hand, 0, COMMANDANT, false), card(0, Location::SpellTrapZone, 5, NECROVALLEY, true), monster(1, 0, None, Position::FACE_UP_ATTACK, 1800, 400)];
+        assert_eq!(crate::registry::create("gravekeeper", db.clone()).unwrap().choose(&obs, &idle(COMMANDANT)), 1);
+        // 1,600 by himself, over 1,500.
+        obs.cards = vec![card(0, Location::Hand, 0, GARSEM, false), monster(1, 0, None, Position::FACE_UP_ATTACK, 1500, 800)];
+        assert_eq!(crate::registry::create("x-saber", db).unwrap().choose(&obs, &idle(GARSEM)), 1);
+    }
+
     /// Venus and two Shine Balls stand: Earth is Trishula, before Hyperion.
     #[test]
     fn agents_complete_trishula() {

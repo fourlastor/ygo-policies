@@ -184,17 +184,12 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
             // would be a card for a card, and theirs the next move.
             let lone_set = (s.patient() || crate::trial::on("hole-set")) && opp_monsters.len() == 1 && !opp_monsters[0].known() && {
                 let ready: i32 = my_monsters.iter().filter(|c| ctx.can_attack(c)).map(|c| c.attack).sum();
-                let next = t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.data(c).attack).max().unwrap_or(0);
+                let next = t.choices().filter(|(_, c)| c.kind == ChoiceKind::NormalSummon).filter_map(|(_, c)| c.code()).map(|c| ctx.standing(c)).max().unwrap_or(0);
                 !ctx.main1() || ready + next < 1500
             };
-            let battle_does_it = lone_set;
-            let worth_it = if crate::trial::on("project-main") {
-                projection::gain(s, t, &[], Use::Everything, 0) > agent::value(s, &ctx, Some(DARK_HOLE), None) * 8 / 10
-            } else {
-                let ours = if s.holds_back() && !my_monsters.is_empty() { my_strength + 1200 } else { my_strength };
-                ours <= ctx.swept_strength(DARK_HOLE) && (opp_monsters.len() >= 2 || outclassed || my_monsters.is_empty())
-            };
-            if !battle_does_it && worth_it {
+            let ours = if s.holds_back() && !my_monsters.is_empty() { my_strength + 1200 } else { my_strength };
+            let worth_it = ours <= ctx.swept_strength(DARK_HOLE) && (opp_monsters.len() >= 2 || outclassed || my_monsters.is_empty());
+            if !lone_set && worth_it {
                 return t.pick(i);
             }
         }
@@ -249,14 +244,7 @@ pub fn main_phase<S: Strategy + ?Sized>(s: &S, t: &mut Turn) -> Option<usize> {
     if let Some(i) = usable(t, SMASHING_GROUND) {
         // It destroys their face-up monster with the highest DEF.
         let highest = ctx.monsters(opp).into_iter().filter(|c| c.position.face_up).max_by_key(|c| c.defense);
-        let worth_it = |c: &CardView| {
-            if crate::trial::on("project-main") {
-                projection::gain(s, t, &[], Use::Takes(c.at), 0) > agent::value(s, &ctx, Some(SMASHING_GROUND), None) * 8 / 10
-            } else {
-                ctx.sweep_worth(c) >= 1500
-            }
-        };
-        if highest.map_or(false, |c| ctx.reaches(c, SMASHING_GROUND, false, true) && worth_it(c)) {
+        if highest.map_or(false, |c| ctx.reaches(c, SMASHING_GROUND, false, true) && ctx.sweep_worth(c) >= 1500) {
             return t.pick(i);
         }
     }
@@ -450,9 +438,8 @@ fn attack_is_coming(t: &Turn) -> bool {
         let best_in_hand = ctx
             .hand()
             .iter()
-            .map(|c| ctx.view_data(c))
-            .filter(|d| d.is_monster() && d.tributes() == 0)
-            .map(|d| d.attack)
+            .filter(|c| ctx.view_data(c).is_monster() && ctx.view_data(c).tributes() == 0)
+            .map(|c| ctx.standing(c.code.unwrap_or(0)))
             .max();
         attackers.extend(best_in_hand);
     }
@@ -594,7 +581,7 @@ pub fn battle_takes(t: &Turn, card: &CardView) -> bool {
             let summonable = data.is_monster()
                 && data.tributes() == 0
                 && (!ctx.my_turn() || t.choices().any(|(_, k)| k.kind == ChoiceKind::NormalSummon && k.at() == Some(c.at)));
-            summonable && beats(&CardView { position: crate::model::Position::FACE_UP_ATTACK, attack: data.attack, defense: data.defense, ..c.clone() })
+            summonable && beats(&CardView { position: crate::model::Position::FACE_UP_ATTACK, attack: ctx.standing(c.code.unwrap_or(0)), defense: data.defense, ..c.clone() })
         })
 }
 
@@ -757,14 +744,11 @@ fn already_done(ctx: &Ctx) -> Vec<Use> {
 /// it adds more than the card is worth kept, the one that adds most first.
 /// `None`: a card or a moment it does not judge.
 fn projected<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32, today: &Response) -> Option<Response> {
-    use crate::trial::on;
     let ctx = t.ctx;
-    let used = today.score > 0.0;
     // What the Solemn cards answer today is worth it (measured): the
     // projection only finds them more to answer.
-    let solemn = matches!(code, SOLEMN_WARNING | SOLEMN_JUDGMENT);
-    let more = solemn && !used && on("project-more");
-    if !(used && !solemn && on("project") || more) || !s.allow_staple(t, code) {
+    let more = matches!(code, SOLEMN_WARNING | SOLEMN_JUDGMENT) && today.score <= 0.0 && crate::trial::on("project-more");
+    if !more || !s.allow_staple(t, code) {
         return None;
     }
     // An activation is another matter: there the answer saves what it takes.
@@ -772,16 +756,16 @@ fn projected<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32, today: &Response)
         return None;
     }
     let (card, price) = does(&ctx, code)?;
-    if more && (ctx.my_lp() <= price || opponent_summoning(&ctx).map_or(false, |(c, _)| answered_free(s, t, c))) {
+    if ctx.my_lp() <= price || opponent_summoning(&ctx).map_or(false, |(c, _)| answered_free(s, t, c)) {
         return None;
     }
-    let kept = agent::value(s, &ctx, Some(code), None) * if on("project-dear") { 11 } else { 8 } / 10;
+    let kept = agent::value(s, &ctx, Some(code), None) * 8 / 10;
     let gain = projection::gain(s, t, &already_done(&ctx), card, price) - kept;
     if gain <= 0 {
         return Some(Response::no());
     }
     let score = 50.0 + (gain as f64 / 100.0).min(49.0);
-    Some(Response { score, intent: if used { today.intent.clone() } else { Vec::new() } })
+    Some(Response::new(score))
 }
 
 /// Answers that hold an attacker for a turn, and leave it on the field.

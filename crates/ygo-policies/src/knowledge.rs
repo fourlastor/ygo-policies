@@ -343,26 +343,6 @@ pub fn facts(code: u32) -> Facts {
     facts
 }
 
-/// What a face-up monster still has to give its owner beside its battles, by
-/// its text: more than its stats for one that works every turn it stands,
-/// less for one that has given its worth already, comes back by itself, or
-/// leaves a card behind when it is destroyed.
-pub fn still_to_give(code: u32) -> i32 {
-    match code {
-        29981921 | 63176202 => 700, // Shi En, Great Shogun Shien: a Spell or Trap of ours a turn
-        27346636 | 33198837 => 700, // Heraklinos, Naturia Beast: our Spells, for as long as they pay
-        51808422 | 30213599 => 400, // Faultroll revives, Descendant destroys, each turn
-        75116619 | 58820853 | 94853057 => 300, // Enishi returns ours, Shura brings another, Banisher
-        25262697 => 200,            // Gravekeeper's Assailant turns our wall around
-        42940404 | 64734921 | 24317029 | 17393207 => -400, // Gearframe, Venus, Spy, Commandant: their card is made
-        86445415 | 41172955 | 13839120 => -400, // Gadgets: the next one is in the hand
-        91188343 | 78349103 | 85087012 => -600, // Earth, Peacekeeper, Card Trooper
-        48092532 | 3773196 => -500, // D.D. Survivor and Scout Plane return
-        9748752 | 73125233 | 2203790 => -300, // Caius, Raiza, Hyunlei did their work on arrival
-        _ => 0,
-    }
-}
-
 /// What a card is worth to the deck that plays it, as that deck's own policy
 /// rates it (its `Strategy::value`): the Spells/Traps that stay on the field
 /// and that a deck runs on (Toon World, Necrovalley, Gateway of the Six...),

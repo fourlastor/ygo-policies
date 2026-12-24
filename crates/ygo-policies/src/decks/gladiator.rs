@@ -198,9 +198,6 @@ impl Gladiator {
         let graveyard_beasts = ctx.graveyard(ctx.me).iter().filter(|c| Self::is_beast(ctx, c)).count();
         let under_pressure = ctx.opp_best_attack() > 2100;
         match code {
-            // A Beast or a card of theirs back in the hand is a card more,
-            // every time.
-            EQUESTE if crate::trial::on("equeste-more") && ctx.graveyard(ctx.me).iter().any(|c| Self::is_beast(ctx, c) || ctx.is(c, WAR_CHARIOT)) && opp_backrow <= 1 => 3150.0,
             // Bestiari at the end of their battle, with another Beast to stand
             // beside her in our turn, is Gyzarus: two cards of theirs, not one.
             BESTIARI if !ctx.my_turn()

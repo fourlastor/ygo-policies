@@ -149,6 +149,36 @@ impl<'a> Ctx<'a> {
         self.obs.life_points[self.opp as usize]
     }
 
+    pub fn standing(&self, code: u32) -> i32 {
+        if crate::trial::on("true-stats") { self.attack_once_up(code) } else { self.data(code).attack }
+    }
+
+    /// The ATK a monster of ours has once it stands, Normal Summoned now:
+    /// some are more than what is printed on them.
+    pub fn attack_once_up(&self, code: u32) -> i32 {
+        const GARSEM: u32 = 77330185;
+        const COMMANDER_GOTTOMS: u32 = 53388413;
+        const KAGEKI: u32 = 2511717;
+        const KIZAN: u32 = 49721904;
+        const CARD_TROOPER: u32 = 85087012;
+        const PRIESTESS: u32 = 3381441;
+        let of = |set: u16| self.monsters(self.me).into_iter().filter(|c| c.position.face_up && self.view_data(c).in_set(set)).count() as i32;
+        let printed = self.data(code).attack;
+        printed
+            + match self.canonical(code) {
+                GARSEM => 200 * (1 + of(0x0d)),
+                COMMANDER_GOTTOMS => 400,
+                KAGEKI if of(0x3d) >= 1 => 1500,
+                KIZAN if of(0x3d) >= 2 => 300,
+                CARD_TROOPER if self.main1() && self.deck_size(self.me) >= 6 => 1500,
+                name if self.data(code).in_set(0x2e) => {
+                    let priestess = [self.me, self.opp].into_iter().flat_map(|side| self.monsters(side)).filter(|c| c.position.face_up && self.is(c, PRIESTESS)).count();
+                    200 * (priestess as i32 + (name == PRIESTESS) as i32) + if self.valley() { 500 } else { 0 }
+                }
+                _ => 0,
+            }
+    }
+
     pub fn deck_size(&self, controller: u8) -> u32 {
         self.obs.pile_size(controller, Location::Deck)
     }
@@ -528,9 +558,6 @@ impl<'a> Ctx<'a> {
                 let mut worth = card.attack.max(card.defense).max(owner);
                 if self.view_data(card).is_extra() {
                     worth += 300;
-                }
-                if crate::trial::on("outlook") && !self.effects_drained() {
-                    worth = (worth + card.code.map_or(0, |c| knowledge::still_to_give(self.canonical(c)))).max(300);
                 }
                 // Its controller negates what we play: it comes first.
                 if facts.negates_any != 0 {

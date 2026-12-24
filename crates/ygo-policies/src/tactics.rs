@@ -66,9 +66,10 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
                 }
                 // An attacker (1600 ATK and more, 1200 DEF and less) is not
                 // Set: face-down it holds nothing.
-                let attacker = data.attack >= 1600 && data.defense <= 1200;
+                let attack = ctx.attack_once_up(code);
+                let attacker = attack >= 1600 && data.defense <= 1200;
                 let flip = data.is(types::FLIP);
-                let face_up_ok = data.attack >= threat || opp_empty || attacker;
+                let face_up_ok = attack >= threat || opp_empty || attacker;
                 if choice.kind == ChoiceKind::SetMonster {
                     if face_up_ok && !flip {
                         continue;
@@ -173,7 +174,7 @@ pub fn outgrown<S: Strategy + ?Sized>(s: &S, t: &Turn) -> bool {
             .map(|i| t.choice(i))
             .filter(|c| c.kind == ChoiceKind::NormalSummon)
             .and_then(|c| c.code())
-            .map_or(false, |code| ctx.data(code).attack > ctx.battle_stat(theirs[0]))
+            .map_or(false, |code| ctx.standing(code) > ctx.battle_stat(theirs[0]))
 }
 
 /// Each of theirs falls to one of ours this turn: the bodies attack first, and
