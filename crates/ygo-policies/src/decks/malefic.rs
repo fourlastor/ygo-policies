@@ -41,12 +41,19 @@ impl Strategy for Malefic {
     }
     fn main_phase(&mut self, t: &mut Turn) -> Option<usize> {
         let ctx = t.ctx;
-        if !Self::supported(&ctx) {
-            if !ctx.in_hand(WORLD) && !ctx.in_hand(VALLEY) {
-                if let Some(i) = t.activate(73628505) {
-                    return t.pick(i);
-                }
+        // Their Field Spell supports our Malefics only until it goes: ours
+        // is played whatever theirs.
+        let own_field = ctx
+            .spell_traps(ctx.me)
+            .iter()
+            .any(|c| c.position.face_up && ctx.view_data(c).is(crate::cards::types::FIELD));
+        // Terraforming fetches Malefic World first, also over a Necrovalley.
+        if !ctx.in_hand(WORLD) && !ctx.face_up_on_field(ctx.me, WORLD) {
+            if let Some(i) = t.activate(73628505) {
+                return t.pick(i);
             }
+        }
+        if !own_field {
             for k in [WORLD, VALLEY] {
                 if let Some(i) = t.activate(k) {
                     return t.pick(i);
@@ -100,6 +107,8 @@ impl Strategy for Malefic {
             } else {
                 2300.0
             }),
+            // Set, Parallel Gear holds the field until a Malefic needs it.
+            (ChoiceKind::SetMonster, GEAR) => return None,
             (_, GEAR | 89631139 | CYBER | STAR | BLUE | TRUTH) => None,
             _ => return None,
         })

@@ -2980,6 +2980,496 @@ mod tests {
     }
 
     #[test]
+    fn cyber_summons_its_chimeratech_fusions_in_attack() {
+        const OVERDRAGON: u32 = 64599569;
+        const FORTRESS: u32 = 79229522;
+        let db = Arc::new(MemoryCards([creature(OVERDRAGON, 9, 0, 0, 0), creature(FORTRESS, 8, 0, 0, 0)].into_iter().collect()));
+        let mut policy = crate::registry::create("cyber", db).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![monster(1, 0, None, Position::FACE_UP_ATTACK, 2600, 1000)];
+        let positions = vec![choice(ChoiceKind::Position(Position::FACE_UP_ATTACK)), choice(ChoiceKind::Position(Position::FACE_UP_DEFENSE))];
+        for code in [OVERDRAGON, FORTRESS] {
+            assert_eq!(policy.choose(&obs, &decide(DecisionKind::Position, Some(code), positions.clone())), 0, "{code}");
+        }
+    }
+
+    #[test]
+    fn cyber_makes_fortress_dragon_only_of_their_machines() {
+        use crate::cards::races;
+        const CYBER: u32 = 70095154;
+        const TROOPER: u32 = 85087012;
+        const FORTRESS: u32 = 79229522;
+        const GADGET: u32 = 1;
+        const BEAST: u32 = 2;
+        let machine = |(code, data): (u32, crate::cards::CardData)| (code, crate::cards::CardData { race: races::MACHINE, ..data });
+        let db = Arc::new(MemoryCards([machine(creature(CYBER, 5, 2100, 1600, 0)), machine(creature(TROOPER, 3, 400, 400, 0)),
+            machine(creature(FORTRESS, 8, 0, 0, 0)), machine(creature(GADGET, 4, 1400, 1300, 0)), creature(BEAST, 4, 1800, 1000, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.cards = vec![
+            monster(0, 0, Some(CYBER), Position::FACE_UP_ATTACK, 2100, 1600),
+            monster(0, 1, Some(TROOPER), Position::FACE_UP_ATTACK, 1900, 400),
+            monster(1, 0, Some(BEAST), Position::FACE_UP_ATTACK, 1800, 1000),
+            card(0, Location::Extra, 0, FORTRESS, false),
+        ];
+        let idle = decide(DecisionKind::Idle, None, vec![
+            Choice { kind: ChoiceKind::SpecialSummon, ..activate(FORTRESS, Location::Extra, 0) },
+            choice(ChoiceKind::EnterBattle),
+            choice(ChoiceKind::EndTurn),
+        ]);
+        let mut policy = crate::registry::create("cyber", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1, "our own two attackers make no better monster");
+        obs.cards[2] = monster(1, 0, Some(GADGET), Position::FACE_UP_ATTACK, 1400, 1300);
+        let mut policy = crate::registry::create("cyber", db).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 0, "it takes their Machine away");
+    }
+
+    #[test]
+    fn cyber_summons_zwei_before_it_fuses() {
+        const CYBER: u32 = 70095154;
+        const ZWEI: u32 = 5373478;
+        const BOND: u32 = 37630732;
+        let db = Arc::new(MemoryCards([creature(CYBER, 5, 2100, 1600, 0), creature(ZWEI, 4, 1500, 1000, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.cards = vec![monster(0, 0, Some(CYBER), Position::FACE_UP_ATTACK, 2100, 1600), card(0, Location::Hand, 0, ZWEI, false), card(0, Location::Hand, 1, BOND, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, ZWEI, 0), activate(BOND, Location::Hand, 1), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("cyber", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 0);
+        // Once summoned, the fusion.
+        obs.summon_used = true;
+        obs.cards[1] = monster(0, 1, Some(ZWEI), Position::FACE_UP_ATTACK, 1500, 1000);
+        let idle = decide(DecisionKind::Idle, None, vec![activate(BOND, Location::Hand, 1), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("cyber", db).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 0);
+    }
+
+    #[test]
+    fn cyber_banishes_every_machine_it_may_to_overload_fusion() {
+        const OVERLOAD: u32 = 3659803;
+        const CYBER: u32 = 70095154;
+        const PROTO: u32 = 26439287;
+        let mut policy = crate::registry::create("cyber", Arc::new(MemoryCards::default())).unwrap();
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Graveyard, 0, CYBER, true), card(0, Location::Graveyard, 1, PROTO, true),
+            card(0, Location::Graveyard, 2, PROTO, true), card(0, Location::Hand, 0, OVERLOAD, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(OVERLOAD, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        assert!(policy.commit_choice(&obs, &idle, 0));
+        let materials = Decision {
+            kind: DecisionKind::SelectToggle,
+            hint: Hint::FusionMaterial,
+            minimum: 1,
+            maximum: 1,
+            selected: vec![obs.cards[0].at, obs.cards[1].at],
+            subject: None,
+            choices: vec![toggle(Location::Graveyard, 2, PROTO), choice(ChoiceKind::Finish)],
+        };
+        assert_eq!(policy.choose(&obs, &materials), 0);
+    }
+
+    #[test]
+    fn cyber_brings_cyber_twin_dragon_with_future_fusion() {
+        const FUTURE: u32 = 77565204;
+        const TWIN: u32 = 74157028;
+        const OVERDRAGON: u32 = 64599569;
+        let mut policy = crate::registry::create("cyber", Arc::new(MemoryCards::default())).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::Hand, 0, FUTURE, false), card(0, Location::Extra, 0, OVERDRAGON, false), card(0, Location::Extra, 1, TWIN, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(FUTURE, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        assert!(policy.commit_choice(&obs, &idle, 0));
+        let fusion = Decision { hint: Hint::Confirm, minimum: 1, maximum: 1,
+            ..decide(DecisionKind::SelectCards, None, vec![toggle(Location::Extra, 0, OVERDRAGON), toggle(Location::Extra, 1, TWIN)]) };
+        let fusion = Decision { choices: fusion.choices.into_iter().map(|c| Choice { kind: ChoiceKind::Cards, members: vec![c.card.unwrap()], card: None, ..c }).collect(), ..fusion };
+        assert_eq!(policy.choose(&obs, &fusion), 1);
+    }
+
+    #[test]
+    fn zombie_tributes_for_il_blud_from_the_hand() {
+        const IL_BLUD: u32 = 70595331;
+        const TURTLE: u32 = 77044671;
+        let db = Arc::new(MemoryCards([creature(IL_BLUD, 6, 2100, 800, 0), creature(TURTLE, 4, 1200, 1400, 0)].into_iter().collect()));
+        let mut policy = crate::registry::create("zombie", db).unwrap();
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.cards = vec![monster(0, 0, Some(TURTLE), Position::FACE_DOWN_DEFENSE, 1200, 1400), card(0, Location::Hand, 0, IL_BLUD, false),
+            monster(1, 0, None, Position::FACE_UP_ATTACK, 1800, 1000)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, IL_BLUD, 0), from_hand(ChoiceKind::SetMonster, IL_BLUD, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 0);
+    }
+
+    #[test]
+    fn zombie_flips_its_waiting_recruiters_to_attack() {
+        const TURTLE: u32 = 77044671;
+        let db = Arc::new(MemoryCards([creature(TURTLE, 4, 1200, 1400, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.summon_used = true;
+        obs.cards = vec![monster(0, 0, Some(TURTLE), Position::FACE_DOWN_DEFENSE, 1200, 1400), monster(1, 0, None, Position::FACE_UP_ATTACK, 1800, 1000)];
+        let flip = Choice { kind: ChoiceKind::ChangePosition, ..activate(TURTLE, Location::MonsterZone, 0) };
+        let idle = decide(DecisionKind::Idle, None, vec![flip.clone(), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("zombie", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 0);
+        // With no Battle Phase to follow, it waits.
+        let idle = decide(DecisionKind::Idle, None, vec![flip, choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("zombie", db).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1);
+    }
+
+    #[test]
+    fn zombie_sets_ryko_first_and_summons_trooper_against_small_monsters() {
+        const RYKO: u32 = 21502796;
+        const MASTER: u32 = 17259470;
+        const TROOPER: u32 = 85087012;
+        const SKELETON: u32 = 1;
+        let db = Arc::new(MemoryCards([creature(RYKO, 1, 200, 100, 0), creature(MASTER, 4, 1800, 0, 0), creature(TROOPER, 3, 400, 400, 0),
+            creature(SKELETON, 2, 900, 900, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.cards = vec![card(0, Location::Hand, 0, RYKO, false), card(0, Location::Hand, 1, MASTER, false), card(0, Location::Graveyard, 0, SKELETON, true)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, MASTER, 1), from_hand(ChoiceKind::SetMonster, RYKO, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("zombie", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1);
+        obs.cards[0] = card(0, Location::Hand, 0, TROOPER, false);
+        obs.cards.push(monster(1, 0, None, Position::FACE_UP_ATTACK, 1000, 1000));
+        let summon = Choice { kind: ChoiceKind::NormalSummon, ..activate(TROOPER, Location::Hand, 0) };
+        let set = Choice { kind: ChoiceKind::SetMonster, ..activate(TROOPER, Location::Hand, 0) };
+        let idle = decide(DecisionKind::Idle, None, vec![set.clone(), summon.clone(), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("zombie", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1);
+        // Against a bigger monster, Trooper is not offered up.
+        obs.cards[3] = monster(1, 0, None, Position::FACE_UP_ATTACK, 2400, 1000);
+        let idle = decide(DecisionKind::Idle, None, vec![set, summon, choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("zombie", db).unwrap();
+        assert_ne!(policy.choose(&obs, &idle), 1);
+    }
+
+    #[test]
+    fn zombie_puts_its_weaker_attackers_in_defense_after_battle() {
+        const GOBLIN: u32 = 63665875;
+        let db = Arc::new(MemoryCards([creature(GOBLIN, 4, 1100, 1050, 0)].into_iter().collect()));
+        let mut policy = crate::registry::create("zombie", db).unwrap();
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.phase = Some(Phase::Main2);
+        obs.summon_used = true;
+        obs.cards = vec![monster(0, 0, Some(GOBLIN), Position::FACE_UP_ATTACK, 1100, 1050), monster(1, 0, None, Position::FACE_UP_ATTACK, 1800, 1000)];
+        let idle = decide(DecisionKind::Idle, None, vec![Choice { kind: ChoiceKind::ChangePosition, ..activate(GOBLIN, Location::MonsterZone, 0) }, choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 0);
+    }
+
+    #[test]
+    fn chain_burn_opens_a_chain_only_with_three_links_ready_for_fortune() {
+        const FORTUNE: u32 = 98444741;
+        const JAR: u32 = 83968380;
+        const LEGACY: u32 = 30461781;
+        const RECKLESS: u32 = 37576645;
+        let db = Arc::new(MemoryCards::default());
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::SpellTrapZone, 0, FORTUNE, false), card(0, Location::SpellTrapZone, 1, JAR, false),
+            card(0, Location::SpellTrapZone, 2, LEGACY, false), card(0, Location::SpellTrapZone, 3, RECKLESS, false)];
+        obs.turn_player = Some(1);
+        obs.pile_sizes = vec![(0, Location::Deck, 30)];
+        let window = |codes: &[(u32, u32)]| {
+            let mut choices: Vec<Choice> = codes.iter().map(|&(code, at)| activate(code, Location::SpellTrapZone, at)).collect();
+            choices.push(choice(ChoiceKind::Pass));
+            decide(DecisionKind::Chain { forced: false, triggers: false }, None, choices)
+        };
+        let mut policy = crate::registry::create("chain-burn", db.clone()).unwrap();
+        // Two links ready: Fortune would never come; wait.
+        assert_eq!(policy.choose(&obs, &window(&[(JAR, 1), (LEGACY, 2)])), 2);
+        let mut policy = crate::registry::create("chain-burn", db).unwrap();
+        // Three: open the chain.
+        assert_ne!(policy.choose(&obs, &window(&[(JAR, 1), (LEGACY, 2), (RECKLESS, 3)])), 3);
+    }
+
+    #[test]
+    fn chain_burn_keeps_poison_of_the_old_man_for_a_chain() {
+        use crate::cards::types;
+        const POISON: u32 = 8842266;
+        let poison = crate::cards::CardData { code: POISON, kind: types::SPELL | types::QUICKPLAY, ..Default::default() };
+        let mut policy = crate::registry::create("chain-burn", Arc::new(MemoryCards([(POISON, poison)].into_iter().collect()))).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::Hand, 0, POISON, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(POISON, Location::Hand, 0),
+            Choice { kind: ChoiceKind::SetSpellTrap, ..activate(POISON, Location::Hand, 0) }, choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 1);
+    }
+
+    #[test]
+    fn chain_burn_chains_poison_only_from_the_field() {
+        const POISON: u32 = 8842266;
+        const LAVA: u32 = 102380;
+        let mut policy = crate::registry::create("chain-burn", Arc::new(MemoryCards::default())).unwrap();
+        let mut obs = observation();
+        obs.turn_player = Some(1);
+        obs.cards = vec![card(0, Location::Hand, 0, POISON, false), card(0, Location::SpellTrapZone, 0, POISON, false)];
+        obs.chain = vec![ChainLink { code: LAVA, controller: 1, source: CardRef { controller: 1, location: Location::Hand, sequence: 0 }, targets: Vec::new() }];
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(POISON, Location::Hand, 0), choice(ChoiceKind::Pass)]);
+        assert_eq!(policy.choose(&obs, &window), 1);
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(POISON, Location::SpellTrapZone, 0), choice(ChoiceKind::Pass)]);
+        assert_eq!(policy.choose(&obs, &window), 0);
+    }
+
+    #[test]
+    fn chain_burn_keeps_swift_scarecrow_for_a_costly_battle_phase() {
+        const SCARECROW: u32 = 18964575;
+        let db = Arc::new(MemoryCards::default());
+        let mut obs = observation();
+        obs.turn_player = Some(1);
+        obs.phase = Some(Phase::BattleStep);
+        obs.cards = vec![card(0, Location::Hand, 0, SCARECROW, false), monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 1500, 1000)];
+        obs.battle_attacker = Some(CardRef { controller: 1, location: Location::MonsterZone, sequence: 0 });
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(SCARECROW, Location::Hand, 0), choice(ChoiceKind::Pass)]);
+        let mut policy = crate::registry::create("chain-burn", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &window), 1, "1500 of 8000: let it through");
+        obs.cards[1].attack = 4000;
+        let mut policy = crate::registry::create("chain-burn", db).unwrap();
+        assert_eq!(policy.choose(&obs, &window), 0);
+    }
+
+    #[test]
+    fn chain_burn_keeps_waboku_for_a_costly_battle_phase() {
+        const WABOKU: u32 = 12607053;
+        let db = Arc::new(MemoryCards::default());
+        let mut obs = observation();
+        obs.turn_player = Some(1);
+        obs.phase = Some(Phase::BattleStep);
+        obs.cards = vec![card(0, Location::SpellTrapZone, 0, WABOKU, false), monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 1500, 1000)];
+        obs.battle_attacker = Some(CardRef { controller: 1, location: Location::MonsterZone, sequence: 0 });
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(WABOKU, Location::SpellTrapZone, 0), choice(ChoiceKind::Pass)]);
+        let mut policy = crate::registry::create("chain-burn", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &window), 1);
+        obs.cards[1].attack = 4000;
+        let mut policy = crate::registry::create("chain-burn", db).unwrap();
+        assert_eq!(policy.choose(&obs, &window), 0);
+    }
+
+    #[test]
+    fn chain_burn_joins_a_chain_only_when_fortune_can_come_fourth() {
+        const FORTUNE: u32 = 98444741;
+        const JAR: u32 = 83968380;
+        const LEGACY: u32 = 30461781;
+        const LAVA: u32 = 102380;
+        let mut obs = observation();
+        obs.turn_player = Some(1);
+        obs.pile_sizes = vec![(0, Location::Deck, 30)];
+        obs.cards = vec![card(0, Location::SpellTrapZone, 0, FORTUNE, false), card(0, Location::SpellTrapZone, 1, JAR, false),
+            card(0, Location::SpellTrapZone, 2, LEGACY, false)];
+        obs.chain = vec![ChainLink { code: LAVA, controller: 1, source: CardRef { controller: 1, location: Location::Hand, sequence: 0 }, targets: Vec::new() }];
+        let window = |codes: &[(u32, u32)]| {
+            let mut choices: Vec<Choice> = codes.iter().map(|&(code, at)| activate(code, Location::SpellTrapZone, at)).collect();
+            choices.push(choice(ChoiceKind::Pass));
+            decide(DecisionKind::Chain { forced: false, triggers: false }, None, choices)
+        };
+        let mut policy = crate::registry::create("chain-burn", Arc::new(MemoryCards::default())).unwrap();
+        assert_eq!(policy.choose(&obs, &window(&[(JAR, 1)])), 1, "their link and Jar: Fortune would come third");
+        let mut policy = crate::registry::create("chain-burn", Arc::new(MemoryCards::default())).unwrap();
+        assert_ne!(policy.choose(&obs, &window(&[(JAR, 1), (LEGACY, 2)])), 2);
+    }
+
+    #[test]
+    fn chain_burn_builds_its_chains_after_the_draw_and_standby_phases() {
+        const JAR: u32 = 83968380;
+        const LAVA: u32 = 102380;
+        let mut obs = observation();
+        obs.turn_player = Some(1);
+        obs.pile_sizes = vec![(0, Location::Deck, 30)];
+        obs.cards = vec![card(0, Location::SpellTrapZone, 0, JAR, false)];
+        obs.chain = vec![ChainLink { code: LAVA, controller: 1, source: CardRef { controller: 1, location: Location::Hand, sequence: 0 }, targets: Vec::new() }];
+        let window = decide(DecisionKind::Chain { forced: false, triggers: false }, None, vec![activate(JAR, Location::SpellTrapZone, 0), choice(ChoiceKind::Pass)]);
+        for (phase, answer) in [(Phase::Draw, 1), (Phase::Standby, 1), (Phase::Main1, 0)] {
+            obs.phase = Some(phase);
+            let mut policy = crate::registry::create("chain-burn", Arc::new(MemoryCards::default())).unwrap();
+            assert_eq!(policy.choose(&obs, &window), answer, "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn herald_attacks_face_down_monsters_with_its_fairies() {
+        const WITCH: u32 = 12493482;
+        let db = Arc::new(MemoryCards([creature(WITCH, 4, 1800, 1050, 0)].into_iter().collect()));
+        let mut policy = crate::registry::create("herald", db).unwrap();
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.phase = Some(Phase::BattleStep);
+        obs.cards = vec![monster(0, 0, Some(WITCH), Position::FACE_UP_ATTACK, 1800, 1050), monster(1, 0, None, Position::FACE_DOWN_DEFENSE, 0, 0)];
+        let battle = decide(DecisionKind::Battle, None, vec![Choice { kind: ChoiceKind::Attack, ..activate(WITCH, Location::MonsterZone, 0) }, choice(ChoiceKind::EnterMain2)]);
+        assert_eq!(policy.choose(&obs, &battle), 0);
+    }
+
+    #[test]
+    fn iron_chain_sets_ryko_first_and_summons_trooper_against_small_monsters() {
+        const RYKO: u32 = 21502796;
+        const REPAIR: u32 = 53274132;
+        const TROOPER: u32 = 85087012;
+        let db = Arc::new(MemoryCards([creature(RYKO, 1, 200, 100, 0), creature(REPAIR, 4, 1600, 1200, 0x25), creature(TROOPER, 3, 400, 400, 0)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.cards = vec![card(0, Location::Hand, 0, RYKO, false), card(0, Location::Hand, 1, REPAIR, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, REPAIR, 1), from_hand(ChoiceKind::SetMonster, RYKO, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("iron-chain", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1);
+        obs.cards[0] = card(0, Location::Hand, 0, TROOPER, false);
+        obs.cards.push(monster(1, 0, None, Position::FACE_UP_ATTACK, 1000, 1000));
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, REPAIR, 1), from_hand(ChoiceKind::NormalSummon, TROOPER, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("iron-chain", db).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1);
+    }
+
+    #[test]
+    fn iron_chain_summons_debris_dragon_for_dandylion() {
+        const DEBRIS: u32 = 14943837;
+        const DANDYLION: u32 = 15341821;
+        const REPAIR: u32 = 53274132;
+        let db = Arc::new(MemoryCards([creature(DEBRIS, 4, 1000, 2000, 0), creature(DANDYLION, 3, 300, 300, 0), creature(REPAIR, 4, 1600, 1200, 0x25)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.cards = vec![card(0, Location::Hand, 0, DEBRIS, false), card(0, Location::Hand, 1, REPAIR, false), card(0, Location::Graveyard, 0, DANDYLION, true)];
+        obs.cards[2].attack = 300;
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, REPAIR, 1), from_hand(ChoiceKind::SetMonster, DEBRIS, 0), from_hand(ChoiceKind::NormalSummon, DEBRIS, 0), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("iron-chain", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 2);
+        // Dandylion in hand is the first Set.
+        obs.cards = vec![card(0, Location::Hand, 0, DANDYLION, false), card(0, Location::Hand, 1, REPAIR, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, REPAIR, 1), from_hand(ChoiceKind::SetMonster, DANDYLION, 0), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("iron-chain", db).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1);
+    }
+
+    #[test]
+    fn amazoness_plays_its_monsters_in_attack() {
+        const SAGE: u32 = 53162898;
+        const PALADIN: u32 = 47480070;
+        let db = Arc::new(MemoryCards([creature(SAGE, 4, 1400, 400, 0x4), creature(PALADIN, 4, 1700, 300, 0x4)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.cards = vec![card(0, Location::Hand, 0, SAGE, false), monster(1, 0, None, Position::FACE_UP_ATTACK, 2400, 1000)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SetMonster, SAGE, 0), from_hand(ChoiceKind::NormalSummon, SAGE, 0), choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("amazoness", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1);
+        let positions = vec![choice(ChoiceKind::Position(Position::FACE_UP_ATTACK)), choice(ChoiceKind::Position(Position::FACE_UP_DEFENSE))];
+        let mut policy = crate::registry::create("amazoness", db).unwrap();
+        assert_eq!(policy.choose(&obs, &decide(DecisionKind::Position, Some(PALADIN), positions)), 0);
+    }
+
+    #[test]
+    fn malefic_plays_its_own_field_spell_whatever_theirs() {
+        use crate::cards::types;
+        const WORLD: u32 = 27564031;
+        const RAINBOW: u32 = 34487429;
+        let field = |code| (code, crate::cards::CardData { code, kind: types::SPELL | types::FIELD, ..Default::default() });
+        let mut policy = crate::registry::create("malefic", Arc::new(MemoryCards([field(WORLD), field(RAINBOW)].into_iter().collect()))).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::Hand, 0, WORLD, false), card(1, Location::SpellTrapZone, 5, RAINBOW, true)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(WORLD, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 0);
+    }
+
+    #[test]
+    fn malefic_fetches_malefic_world_over_a_necrovalley() {
+        use crate::cards::types;
+        const TERRAFORMING: u32 = 73628505;
+        const VALLEY: u32 = 47355498;
+        let field = (VALLEY, crate::cards::CardData { code: VALLEY, kind: types::SPELL | types::FIELD, ..Default::default() });
+        let mut policy = crate::registry::create("malefic", Arc::new(MemoryCards([field].into_iter().collect()))).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::Hand, 0, TERRAFORMING, false), card(0, Location::SpellTrapZone, 5, VALLEY, true)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(TERRAFORMING, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 0);
+    }
+
+    #[test]
+    fn malefic_sets_parallel_gear() {
+        const GEAR: u32 = 74509280;
+        let db = Arc::new(MemoryCards([creature(GEAR, 2, 0, 0, 0x23)].into_iter().collect()));
+        let mut policy = crate::registry::create("malefic", db).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::Hand, 0, GEAR, false), monster(1, 0, None, Position::FACE_UP_ATTACK, 1800, 1000)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::SetMonster, GEAR, 0), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 0);
+    }
+
+    #[test]
+    fn fish_buries_coelacanth_for_a_revival() {
+        const FOOLISH: u32 = 81439173;
+        const KING: u32 = 88307361;
+        const BORG: u32 = 93369354;
+        let mut policy = crate::registry::create("fish", Arc::new(MemoryCards::default())).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::Hand, 0, FOOLISH, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(FOOLISH, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        assert!(policy.commit_choice(&obs, &idle, 0));
+        let send = Decision { hint: Hint::ToGraveyard, minimum: 1, maximum: 1,
+            ..decide(DecisionKind::SelectCards, None, vec![toggle(Location::Deck, 0, BORG), toggle(Location::Deck, 1, KING)]) };
+        let send = Decision { choices: send.choices.into_iter().map(|c| Choice { kind: ChoiceKind::Cards, members: vec![c.card.unwrap()], card: None, ..c }).collect(), ..send };
+        assert_eq!(policy.choose(&obs, &send), 1);
+    }
+
+    #[test]
+    fn fish_recruits_eel_and_angler_for_stardust() {
+        const KING: u32 = 88307361;
+        const EEL: u32 = 37953640;
+        const ANGLER: u32 = 92084010;
+        const OYSTER: u32 = 83239739;
+        const TUNER: u32 = 1;
+        let tuner = |code| (code, crate::cards::CardData { code, kind: crate::cards::types::MONSTER | crate::cards::types::TUNER, level: 3, ..Default::default() });
+        let db = Arc::new(MemoryCards([tuner(EEL), tuner(TUNER), creature(ANGLER, 3, 1500, 1600, 0), creature(OYSTER, 3, 1600, 200, 0), creature(KING, 5, 2800, 2200, 0)].into_iter().collect()));
+        let mut policy = crate::registry::create("fish", db).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![monster(0, 0, Some(KING), Position::FACE_UP_ATTACK, 2800, 2200), monster(0, 1, Some(TUNER), Position::FACE_UP_ATTACK, 1000, 1000)];
+        let idle = decide(DecisionKind::Idle, None, vec![activate(KING, Location::MonsterZone, 0), choice(ChoiceKind::EndTurn)]);
+        assert!(policy.commit_choice(&obs, &idle, 0));
+        let recruit = Decision { hint: Hint::SpecialSummon, minimum: 1, maximum: 1,
+            ..decide(DecisionKind::SelectCards, None, vec![toggle(Location::Deck, 0, OYSTER), toggle(Location::Deck, 1, ANGLER), toggle(Location::Deck, 2, EEL)]) };
+        let recruit = Decision { choices: recruit.choices.into_iter().map(|c| Choice { kind: ChoiceKind::Cards, members: vec![c.card.unwrap()], card: None, ..c }).collect(), ..recruit };
+        assert_eq!(policy.choose(&obs, &recruit), 2, "with a Tuner out, still Eel before Oyster Meister");
+    }
+
+    #[test]
+    fn dragunity_makes_stardust_dragon_first() {
+        const STARDUST: u32 = 44508094;
+        const SCRAP: u32 = 76774528;
+        let db = Arc::new(MemoryCards([creature(STARDUST, 8, 2500, 2000, 0), creature(SCRAP, 8, 2800, 2000, 0)].into_iter().collect()));
+        let mut policy = crate::registry::create("dragunity", db).unwrap();
+        let mut obs = observation();
+        obs.cards = vec![card(0, Location::Extra, 0, SCRAP, false), card(0, Location::Extra, 1, STARDUST, false)];
+        let synchro = |code, at| Choice { kind: ChoiceKind::SpecialSummon, ..activate(code, Location::Extra, at) };
+        let idle = decide(DecisionKind::Idle, None, vec![synchro(SCRAP, 0), synchro(STARDUST, 1), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 1);
+    }
+
+    #[test]
+    fn gladiator_keeps_gyzarus_for_cards_to_destroy() {
+        const GYZARUS: u32 = 48156348;
+        let db = Arc::new(MemoryCards([creature(GYZARUS, 6, 2400, 1500, 0x1019)].into_iter().collect()));
+        let mut obs = observation();
+        obs.turn = 2;
+        obs.summon_used = true;
+        obs.cards = vec![card(0, Location::Extra, 0, GYZARUS, false)];
+        let idle = decide(DecisionKind::Idle, None, vec![Choice { kind: ChoiceKind::SpecialSummon, ..activate(GYZARUS, Location::Extra, 0) }, choice(ChoiceKind::EndTurn)]);
+        let mut policy = crate::registry::create("gladiator", db.clone()).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 1, "nothing of theirs to destroy");
+        obs.cards.push(card(1, Location::SpellTrapZone, 0, 1, false));
+        let mut policy = crate::registry::create("gladiator", db).unwrap();
+        assert_eq!(policy.choose(&obs, &idle), 0);
+    }
+
+    #[test]
+    fn lightsworn_wipes_with_judgment_dragon_before_its_summon() {
+        const JUDGMENT_DRAGON: u32 = 57774843;
+        const GAROTH: u32 = 59019082;
+        let db = Arc::new(MemoryCards([creature(JUDGMENT_DRAGON, 8, 3000, 2600, 0x38), creature(GAROTH, 4, 1850, 1300, 0x38)].into_iter().collect()));
+        let mut policy = crate::registry::create("lightsworn", db).unwrap();
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![monster(0, 0, Some(JUDGMENT_DRAGON), Position::FACE_UP_ATTACK, 3000, 2600), card(0, Location::Hand, 0, GAROTH, false),
+            monster(1, 0, None, Position::FACE_DOWN_DEFENSE, 0, 0)];
+        let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, GAROTH, 0), activate(JUDGMENT_DRAGON, Location::MonsterZone, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 1);
+    }
+
+    #[test]
     fn karakuri_special_summons_cyber_dragon_before_its_normal_summon() {
         let db = Arc::new(MemoryCards([creature(70095154, 5, 2100, 1600, 0), creature(30230789, 2, 500, 1500, 0x11)].into_iter().collect()));
         let mut policy = crate::registry::create("karakuri", db).unwrap();

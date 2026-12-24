@@ -4,7 +4,7 @@ use super::support;
 use crate::agent::{value, Response, Strategy, Turn};
 use crate::cards::races;
 use crate::ctx::Ctx;
-use crate::model::{Choice, ChoiceKind, Hint, Location, Member};
+use crate::model::{Choice, ChoiceKind, Hint, Location, Member, Position};
 pub const DECK: &str = "Power Surge";
 const CYBER: u32 = 70095154;
 const ZWEI: u32 = 5373478;
@@ -21,6 +21,7 @@ const LIMITER: u32 = 23171610;
 const TWIN: u32 = 74157028;
 const END: u32 = 1546123;
 const OVERDRAGON: u32 = 64599569;
+const FORTRESS: u32 = 79229522;
 #[derive(Clone, Default)]
 pub struct Cyber;
 impl Strategy for Cyber {
@@ -54,7 +55,13 @@ impl Strategy for Cyber {
         if let Some(i) = t.activate(FUTURE) {
             return t.pick(i);
         }
-        if ctx.main1() && t.has(ChoiceKind::EnterBattle) {
+        // Zwei and Proto are Cyber Dragon once face-up on the field: summon
+        // them before fusing, for a bigger fusion than the hand alone makes.
+        let summon_first = t.choices().any(|(_, c)| {
+            c.kind == ChoiceKind::NormalSummon
+                && c.code().map_or(false, |code| matches!(ctx.canonical(code), ZWEI | PROTO))
+        });
+        if ctx.main1() && t.has(ChoiceKind::EnterBattle) && !summon_first {
             if ctx.my_lp() > 3000 {
                 if let Some(i) = t.activate(BOND) {
                     return t.pick(i);
@@ -93,7 +100,7 @@ impl Strategy for Cyber {
                 }
             }
         }
-        if !ctx.face_up_on_field(ctx.me, TWIN) && !ctx.face_up_on_field(ctx.me, END) {
+        if !summon_first && !ctx.face_up_on_field(ctx.me, TWIN) && !ctx.face_up_on_field(ctx.me, END) {
             if let Some(i) = t.activate(POLY) {
                 return t.pick(i);
             }
@@ -113,6 +120,24 @@ impl Strategy for Cyber {
             _ => return None,
         })
     }
+    fn extra_summon_score(&self, t: &Turn, c: &Choice) -> Option<Option<f64>> {
+        let ctx = t.ctx;
+        if ctx.canonical(c.code()?) != FORTRESS {
+            return None;
+        }
+        // 1000 ATK a material: from our own field it trades Cyber Dragon and
+        // another attacker for one monster no stronger.  It pays when it
+        // takes their Machines away.
+        let theirs = ctx
+            .monsters(ctx.opp)
+            .iter()
+            .any(|m| m.position.face_up && ctx.view_data(m).race & races::MACHINE != 0);
+        if theirs {
+            None
+        } else {
+            Some(None)
+        }
+    }
     fn chain(&mut self, t: &Turn, i: usize) -> Option<Response> {
         let ctx = t.ctx;
         let c = t.choice(i);
@@ -130,6 +155,17 @@ impl Strategy for Cyber {
             _ => return support::chain(t, i),
         })
     }
+    fn position(&self, t: &Turn, code: u32) -> Option<Position> {
+        // Their ATK comes from their materials as they are summoned: the
+        // printed 0 says nothing of it, and Defense only wastes it.
+        matches!(t.ctx.canonical(code), OVERDRAGON | FORTRESS).then_some(Position::FACE_UP_ATTACK)
+    }
+    /// Overdragon has 800 ATK a material: Overload Fusion banishes every
+    /// Machine of the Graveyard it may, not only the two it must.
+    fn continue_optional_selection(&self, t: &Turn) -> bool {
+        t.decision.hint == Hint::FusionMaterial
+            && t.memory.last_activated.map(|k| t.ctx.canonical(k)) == Some(OVERLOAD)
+    }
     fn select(&self, t: &Turn, m: &Member) -> Option<f64> {
         let ctx = t.ctx;
         let code = ctx.canonical(m.code?);
@@ -143,11 +179,13 @@ impl Strategy for Cyber {
                 Hint::SpecialSummon | Hint::Confirm | Hint::None
             )
         {
+            // Future Fusion: Twin sends two Cyber Dragons and keeps the Deck's
+            // other Machines; Overdragon where Twin cannot be made.
             return Some(if src == Some(FUTURE) {
-                if code == OVERDRAGON {
-                    9000.0
-                } else {
-                    1000.0
+                match code {
+                    TWIN => 9500.0,
+                    OVERDRAGON => 9000.0,
+                    _ => 1000.0,
                 }
             } else {
                 value(self, &ctx, Some(code), None) as f64

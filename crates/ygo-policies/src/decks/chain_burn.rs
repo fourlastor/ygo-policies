@@ -1,9 +1,11 @@
 //! Chain Reaction: extend chains with different draw/burn cards, then
 //! collect Accumulated Fortune and a late Chain Strike. Defense buys reloads.
+use std::collections::HashSet;
+
 use super::support;
 use crate::agent::{Response, Strategy, Turn};
 use crate::ctx::Ctx;
-use crate::model::{Choice, ChoiceKind, Location};
+use crate::model::{Choice, ChoiceKind, Location, Phase};
 pub const DECK: &str = "Chain Reaction";
 const STRIKE: u32 = 91623717;
 const FORTUNE: u32 = 98444741;
@@ -16,9 +18,19 @@ const LEGACY: u32 = 30461781;
 const LAVA: u32 = 102380;
 const TRIO: u32 = 29843091;
 const WALL: u32 = 67095270;
+const SCARECROW: u32 = 18964575;
+const WABOKU: u32 = 12607053;
 #[derive(Clone, Default)]
 pub struct ChainBurn;
 impl ChainBurn {
+    /// What their face-up attackers could deal this Battle Phase.
+    fn threat(ctx: &Ctx) -> i32 {
+        ctx.monsters(ctx.opp)
+            .iter()
+            .filter(|c| c.position.face_up && c.position.attack)
+            .map(|c| c.attack)
+            .sum()
+    }
     fn burn(&self, t: &Turn, code: u32) -> i32 {
         let ctx = t.ctx;
         match code {
@@ -49,7 +61,9 @@ impl Strategy for ChainBurn {
         if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(LAVA), Some(Location::Hand)) {
             return t.pick(i);
         }
-        for code in [TRIO, POISON] {
+        // Poison of the Old Man is Set, to go on a chain: alone it is one
+        // link that opens none.
+        for code in [TRIO] {
             if let Some(i) = t.activate(code) {
                 return t.pick(i);
             }
@@ -75,7 +89,53 @@ impl Strategy for ChainBurn {
             return Some(Response::no());
         }
 
+        // Accumulated Fortune needs a fourth link and Chain Strike grows with
+        // each: our cards go on a chain only when it can reach three links
+        // with the different ones ready, Fortune the fourth.
+        let ctx = t.ctx;
+        let fortune_set = ctx
+            .spell_traps(ctx.me)
+            .iter()
+            .any(|c| !c.position.face_up && c.code == Some(FORTUNE));
+        if fortune_set && matches!(code, JAR | LEGACY | RECKLESS | DESSERTS | BARREL | POISON) {
+            let ready: HashSet<u32> = t
+                .choices()
+                .filter(|(_, c)| c.kind == ChoiceKind::Activate)
+                .filter_map(|(_, c)| c.code().map(|k| ctx.canonical(k)))
+                .filter(|k| {
+                    matches!(
+                        *k,
+                        JAR | LEGACY | RECKLESS | DESSERTS | BARREL | POISON | STRIKE
+                    )
+                })
+                .filter(|k| !ctx.obs.chain.iter().any(|l| ctx.canonical(l.code) == *k))
+                .collect();
+            if ctx.obs.chain.len() + ready.len() < 3 {
+                return Some(Response::no());
+            }
+        }
+        // The chains are built in Main Phase 1 and at the Battle Phase, where
+        // their board is fullest and Threatening Roar opens one: not at the
+        // turn's start.
+        if matches!(ctx.phase(), Some(Phase::Draw | Phase::Standby))
+            && matches!(
+                code,
+                JAR | LEGACY | RECKLESS | DESSERTS | BARREL | POISON | STRIKE
+            )
+        {
+            return Some(Response::no());
+        }
         Some(match code {
+            // Poison of the Old Man goes on chains from the field, Set: from
+            // the hand it only spends itself.
+            POISON if t.choice(i).at().map(|a| a.location) == Some(Location::Hand) => {
+                Response::no()
+            }
+            // Swift Scarecrow is kept for a Battle Phase that would cost half
+            // our Life Points or more.
+            SCARECROW if 2 * Self::threat(&t.ctx) < t.ctx.my_lp() => Response::no(),
+            // Waboku too: it leaves their monsters to attack again.
+            WABOKU if 2 * Self::threat(&t.ctx) < t.ctx.my_lp() => Response::no(),
             JAR | LEGACY if t.ctx.deck_size(t.ctx.me) > 1 => Response::new(145.0),
             RECKLESS if t.ctx.deck_size(t.ctx.me) > 2 => Response::new(140.0),
             TRIO => Response::new(150.0),
