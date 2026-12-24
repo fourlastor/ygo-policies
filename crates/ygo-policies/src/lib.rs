@@ -19,6 +19,7 @@ pub mod knowledge;
 pub mod model;
 pub mod staples;
 pub mod tactics;
+pub mod trial;
 
 pub use agent::{Agent, Policy, Strategy};
 pub use cards::{CardData, CardDatabase};
