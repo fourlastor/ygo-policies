@@ -9,6 +9,8 @@
 //! * [`knowledge`]: facts about particular cards that every deck plays around
 //!   (what battle cannot destroy, what effects cannot reach).
 //! * [`decks`]: one strategy per deck; [`registry`] builds them by id.
+//! * [`layers`]: strategies one over another, for a pilot that adds to what
+//!   another knows.
 
 pub mod agent;
 pub mod cards;
@@ -16,6 +18,7 @@ pub mod ctx;
 pub mod decks;
 pub mod generic;
 pub mod knowledge;
+pub mod layers;
 pub mod lethal;
 pub mod model;
 pub mod staples;
@@ -30,6 +33,7 @@ pub mod registry {
     use crate::agent::{Agent, Policy};
     use crate::cards::CardDatabase;
     use crate::decks;
+    use crate::layers::Layers;
 
     // Opt the built-in policies into copying without requiring custom Policy
     // or Strategy implementations to implement Clone. Immutable card data is shared.
@@ -71,7 +75,8 @@ pub mod registry {
         };
     }
 
-    pub const POLICIES: &[Entry] = &[
+    // Not a constant: every crate that named it would build all its pilots again.
+    pub static POLICIES: &[Entry] = &[
         entry!("blackwing", blackwing::Blackwing),
         entry!("burn", burn::Burn),
         entry!("rock-block", rock_block::RockBlock),
@@ -155,11 +160,16 @@ pub mod registry {
 
     /// This policy takes any supplied deck; it does not add a deck to the
     /// specialist round-robin roster.
-    pub const GENERIC: Entry = Entry {
+    pub static GENERIC: Entry = Entry {
         id: "generic",
         deck: "",
         build: |db, seed| Box::new(Forkable(Agent::seeded(crate::generic::Generic, db, seed))),
     };
+
+    /// A pilot made of strategies one over another.
+    pub fn layered(layers: Layers, db: Arc<dyn CardDatabase>, seed: u64) -> Box<dyn Policy> {
+        Box::new(Forkable(Agent::seeded(layers, db, seed)))
+    }
 
     pub fn create(id: &str, db: Arc<dyn CardDatabase>) -> Option<Box<dyn Policy>> {
         create_seeded(id, db, 0)

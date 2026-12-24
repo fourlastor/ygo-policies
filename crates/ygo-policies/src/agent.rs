@@ -343,6 +343,11 @@ impl<'a> Turn<'a> {
 /// only overrides what makes it different.
 #[allow(unused_variables)]
 pub trait Strategy: Send {
+    /// Leave this Summon, Set, activation, attack or change of position alone
+    /// for now: no rule, shared or the deck's own, sees it at this decision.
+    fn leaves(&self, t: &Turn, choice: &Choice) -> bool {
+        false
+    }
     /// Worth of keeping one of our own cards (costs, searches, trades).
     fn value(&self, ctx: &Ctx, code: u32) -> Option<i32> {
         None
@@ -509,8 +514,16 @@ impl<S: Strategy> Policy for Agent<S> {
         }
         self.prepare_choice(obs, decision);
         let db = self.db.clone();
+        let offered = decision;
         let mut t = Turn { ctx: Ctx::new(obs, db.as_ref()), decision, memory: &mut self.memory };
         let s = &mut self.strategy;
+        let left: Vec<usize> = t.choices().filter(|(_, c)| c.kind.is_a_play() && s.leaves(&t, c)).map(|(i, _)| i).collect();
+        let rest = (!left.is_empty()).then(|| Decision {
+            choices: t.choices().filter(|(i, _)| !left.contains(i)).map(|(_, c)| c.clone()).collect(),
+            ..offered.clone()
+        }).filter(|rest| !rest.choices.is_empty());
+        let decision = rest.as_ref().unwrap_or(offered);
+        t.decision = decision;
         let answer = match decision.kind {
             DecisionKind::Idle => idle(s, &mut t),
             DecisionKind::Battle => battle(s, &mut t),
@@ -527,7 +540,11 @@ impl<S: Strategy> Policy for Agent<S> {
         };
         let answer = answer.filter(|i| *i < decision.choices.len()).unwrap_or(0);
         t.memory.record_fusion_choice(&t.ctx, decision, &decision.choices[answer]);
-        answer
+        match rest {
+            // Its place among all that was offered.
+            Some(_) => (0..offered.choices.len()).filter(|i| !left.contains(i)).nth(answer).unwrap_or(0),
+            None => answer,
+        }
     }
 
     fn commit_choice(&mut self, obs: &Observation, decision: &Decision, index: usize) -> bool {

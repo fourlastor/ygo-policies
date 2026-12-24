@@ -313,6 +313,15 @@ pub enum ChoiceKind {
     Other,
 }
 
+impl ChoiceKind {
+    /// Something done with a card, which a pilot may leave undone: not an
+    /// answer to a prompt, and not the way out of a phase or a chain.
+    pub fn is_a_play(self) -> bool {
+        matches!(self, ChoiceKind::NormalSummon | ChoiceKind::SpecialSummon | ChoiceKind::ChangePosition | ChoiceKind::SetMonster
+            | ChoiceKind::SetSpellTrap | ChoiceKind::Activate | ChoiceKind::Attack)
+    }
+}
+
 /// A card named by a choice.  `code` is `None` whenever the viewer cannot see it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
