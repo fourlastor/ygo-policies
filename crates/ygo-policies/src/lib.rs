@@ -1621,6 +1621,40 @@ mod tests {
         assert_eq!(chosen(SURVIVOR), ChoiceKind::Pass);
     }
 
+    /// Where cards are banished Gravekeeper's Servant lets nobody attack: no
+    /// Dimensional Fissure of ours against it.
+    #[test]
+    fn macro_does_not_lock_itself_behind_gravekeepers_servant() {
+        use crate::cards::types;
+        use crate::knowledge::{DIMENSIONAL_FISSURE, GRAVEKEEPERS_SERVANT};
+        let db: Arc<dyn crate::CardDatabase> =
+            Arc::new(MemoryCards([printed(DIMENSIONAL_FISSURE, types::SPELL | types::CONTINUOUS, 0), printed(GRAVEKEEPERS_SERVANT, types::SPELL | types::CONTINUOUS, 0)].into_iter().collect()));
+        let idle = decide(DecisionKind::Idle, None, vec![activate(DIMENSIONAL_FISSURE, Location::Hand, 0), choice(ChoiceKind::EndTurn)]);
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, DIMENSIONAL_FISSURE, false)];
+        assert_eq!(crate::registry::create("macro-dd", db.clone()).unwrap().choose(&obs, &idle), 0);
+        obs.cards.push(card(1, Location::SpellTrapZone, 0, GRAVEKEEPERS_SERVANT, true));
+        assert_eq!(crate::registry::create("macro-dd", db).unwrap().choose(&obs, &idle), 1);
+    }
+
+    /// Earth finds Hyperion when a monster stands there that she falls to and
+    /// he beats, Venus before an empty field.
+    #[test]
+    fn agents_answer_a_monster_with_hyperion() {
+        const EARTH: u32 = 91188343;
+        const VENUS: u32 = 64734921;
+        const HYPERION: u32 = 55794644;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards([creature(EARTH, 2, 1000, 800, 0x44), creature(VENUS, 3, 1600, 0, 0x44), creature(HYPERION, 8, 2700, 2100, 0x171), creature(1, 4, 1800, 0, 0)].into_iter().collect()));
+        let found = select_one(Hint::AddToHand, vec![toggle(Location::Deck, 0, VENUS), toggle(Location::Deck, 1, HYPERION)]);
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![monster(0, 0, Some(EARTH), Position::FACE_UP_ATTACK, 1000, 800)];
+        assert_eq!(crate::registry::create("agents", db.clone()).unwrap().choose(&obs, &found), 0);
+        obs.cards.push(monster(1, 0, Some(1), Position::FACE_UP_ATTACK, 1800, 0));
+        assert_eq!(crate::registry::create("agents", db).unwrap().choose(&obs, &found), 1);
+    }
+
     /// Under Necrovalley nothing leaves a Graveyard: Monster Reborn waits.
     #[test]
     fn nothing_is_revived_under_necrovalley() {

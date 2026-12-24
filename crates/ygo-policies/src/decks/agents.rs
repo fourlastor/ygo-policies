@@ -143,6 +143,11 @@ impl Strategy for Agents {
         if ctx.monsters(ctx.me).is_empty() && !valhalla_waits
             && (ctx.in_hand(HYPERION) || ctx.in_hand(KRISTYA) || ctx.in_hand(VENUS))
         {
+            // Dark Hole goes first where a small body follows.
+            if !ctx.in_hand(HYPERION) && !ctx.in_hand(KRISTYA) && ctx.in_hand(staples::DARK_HOLE)
+                && (ctx.monsters(ctx.opp).len() >= 2 || ctx.opp_best_attack() > 1600) {
+                return None;
+            }
             if let Some(i) = t.activate(VALHALLA) {
                 return t.pick(i);
             }
@@ -213,8 +218,10 @@ impl Strategy for Agents {
                 Some(3100.0)
             }
             (ChoiceKind::NormalSummon, HYPERION) if Self::balls_pay(t) => Some(3050.0),
-            (ChoiceKind::SetMonster, support::HONEST) if ctx.monsters(ctx.me).is_empty() => {
-                Some(1000.0)
+            // In the hand he wins a battle for any Fairy of ours: he is a wall
+            // when there is no other, and only where he holds.
+            (ChoiceKind::SetMonster, support::HONEST) => {
+                (ctx.monsters(ctx.me).is_empty() && (ctx.my_lp() <= 3000 || (1..1900).contains(&ctx.opp_best_attack()))).then_some(300.0)
             }
             (_, HYPERION | KRISTYA | support::HONEST) => None,
             // Orange Light and a Fairy beside it stop a monster's effect from
@@ -284,6 +291,9 @@ impl Strategy for Agents {
         if t.decision.hint == Hint::AddToHand {
             return Some(match code {
                 VENUS if !ctx.in_hand(VENUS) && !ctx.face_up_on_field(ctx.me, VENUS) => 5000.0,
+                // Earth falls to what stands there; he takes her place at once.
+                HYPERION if !ctx.in_hand(HYPERION) && !ctx.face_up_on_field(ctx.me, HYPERION)
+                    && !Self::hyperion_waits(&ctx) && (1000..2700).contains(&ctx.opp_best_attack()) => 5500.0,
                 HYPERION if !ctx.in_hand(HYPERION) => 4500.0,
                 ORANGE => 2500.0,
                 _ => value(self, &ctx, Some(code), None) as f64,
@@ -299,8 +309,12 @@ impl Strategy for Agents {
                 6000.0
             } else if code == KRISTYA {
                 5500.0
+            } else if code == VENUS {
+                // She gives her Shine Balls from there; Earth finds nothing
+                // unless she is Normal Summoned.
+                5000.0
             } else {
-                0.0
+                ctx.data(code).attack as f64 - if code == EARTH { 1000.0 } else { 0.0 }
             });
         }
         if matches!(

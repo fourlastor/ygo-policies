@@ -38,6 +38,15 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
         if choice.kind == ChoiceKind::NormalSummon && enough(s, t, code) {
             continue;
         }
+        // The last zone is for what a card of ours may bring: a body that
+        // beats nothing does not take it.
+        if crate::trial::on("leaves-room") && ctx.monsters(ctx.me).len() >= 4 && ctx.data(code).tributes() == 0 {
+            let fights = choice.kind == ChoiceKind::NormalSummon && ctx.main1() && t.has(ChoiceKind::EnterBattle)
+                && (opp_empty || ctx.monsters(ctx.opp).iter().any(|c| c.known() && ctx.data(code).attack > if c.position.attack { c.attack } else { c.defense }));
+            if !fights {
+                continue;
+            }
+        }
         let score = match s.summon_score(t, choice) {
             Some(None) => continue,
             Some(Some(score)) => score,
@@ -274,6 +283,13 @@ pub fn reposition<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
 
 pub fn set_spell_trap<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
     let ctx = t.ctx;
+    // With all five zones taken no Spell of the hand can be played, and what
+    // was Set may stay there for the whole duel: one stays free.
+    let taken = ctx.spell_traps(ctx.me).iter().filter(|c| c.at.sequence < 5).count();
+    let spells = ctx.hand().iter().any(|c| ctx.view_data(c).is_spell());
+    if crate::trial::on("spell-room") && taken >= 4 && (spells || ctx.hand_size(ctx.me) <= 6) {
+        return None;
+    }
     let answers = t.find_where(|c| {
         if c.kind != ChoiceKind::SetSpellTrap {
             return false;
@@ -289,7 +305,6 @@ pub fn set_spell_trap<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
     // A Spell that waits does so Set: it can be played from there, and until
     // then it is one more card they must fear and one more their removal may
     // hit.  A zone stays free for what is drawn.
-    let taken = ctx.spell_traps(ctx.me).iter().filter(|c| c.at.sequence < 5).count();
     if taken >= 4 {
         return None;
     }

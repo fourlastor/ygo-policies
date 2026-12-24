@@ -201,7 +201,29 @@ impl<'a> Ctx<'a> {
     fn lock_card(&self, card: &CardView) -> bool {
         card.position.face_up
             && card.at.location == Location::SpellTrapZone
-            && card.code.map_or(false, |c| crate::staples::ATTACK_LOCKS.contains(&self.canonical(c)))
+            && card.code.map_or(false, |c| {
+                let code = self.canonical(c);
+                crate::staples::ATTACK_LOCKS.contains(&code)
+                    || code == knowledge::GRAVEKEEPERS_SERVANT && self.monsters_banished()
+            })
+    }
+
+    /// What the deck opposite wins with, told by the cards it has shown: the
+    /// answer that can wait is kept for it.
+    pub fn their_bosses(&self) -> &'static [u32] {
+        let shown = |sets: &[u16]| {
+            self.monsters(self.opp).into_iter().filter(|c| c.position.face_up).chain(self.graveyard(self.opp)).chain(self.banished(self.opp))
+                .filter(|c| c.known()).any(|c| sets.iter().any(|s| self.view_data(c).in_set(*s)))
+        };
+        knowledge::BOSSES.iter().find(|(sets, _)| shown(sets)).map_or(&[], |(_, bosses)| bosses)
+    }
+
+    /// Their card keeps them from attacking us: it banishes what our
+    /// Gravekeeper's Servant asks for.
+    fn holds_them(&self, card: &CardView) -> bool {
+        card.position.face_up
+            && card.code.map_or(false, |c| matches!(self.canonical(c), knowledge::MACRO_COSMOS | knowledge::DIMENSIONAL_FISSURE))
+            && self.face_up_on_field(self.me, knowledge::GRAVEKEEPERS_SERVANT)
     }
 
     /// The opponent's face-up attack locks.
@@ -535,6 +557,8 @@ impl<'a> Ctx<'a> {
             Location::SpellTrapZone => {
                 if self.is_attack_lock(card) {
                     3000
+                } else if self.holds_them(card) {
+                    100
                 } else if card.position.face_up && self.is_toon_world(card) {
                     // Destroying Toon World destroys every Toon it carries.
                     let toons: i32 = self

@@ -38,8 +38,24 @@ pub const GUSTO_WINDA: u32 = 54455435;
 pub const MACRO_COSMOS: u32 = 30241314;
 pub const DIMENSIONAL_FISSURE: u32 = 81674782;
 pub const BANISHER_OF_THE_RADIANCE: u32 = 94853057;
+/// Each attack against its controller costs a card sent from the Deck to the
+/// Graveyard: where such cards are banished there are no attacks.
+pub const GRAVEKEEPERS_SERVANT: u32 = 16762927;
 pub const DD_SURVIVOR: u32 = 48092532;
 pub const DD_SCOUT_PLANE: u32 = 3773196;
+
+/// What the decks of the pool win with, by the sets of the cards they show:
+/// Machina Fortress; Master Hyperion and Archlord Kristya; Gladiator Beasts
+/// Gyzarus and Heraklinos; Shi En and Great Shogun Shien; the X-Sabers'
+/// Synchros and Faultroll; the Blackwings' Synchros.
+pub const BOSSES: &[(&[u16], &[u32])] = &[
+    (&[0x36, 0x51], &[5556499]),
+    (&[0x44, 0x171], &[55794644, 59509952]),
+    (&[0x19], &[48156348, 27346636]),
+    (&[0x3d], &[29981921, 63176202]),
+    (&[0x0d], &[52352005, 2203790, 63612442, 33198837, 51808422]),
+    (&[0x33], &[69031175, 76913983, 33236860]),
+];
 
 /// Skill Drain: while it is face-up, monsters on the field have no effects.
 pub const SKILL_DRAIN: u32 = 82732705;

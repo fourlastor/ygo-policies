@@ -27,6 +27,12 @@ impl MacroDd {
         !ctx.monsters(ctx.opp).is_empty() || !ctx.spell_traps(ctx.opp).is_empty()
     }
 
+    /// Gravekeeper's Servant stands on their side: what banishes for us
+    /// would keep us from attacking.
+    fn locks_us(ctx: &Ctx) -> bool {
+        ctx.face_up_on_field(ctx.opp, crate::knowledge::GRAVEKEEPERS_SERVANT)
+    }
+
     fn return_worthwhile(ctx: &Ctx) -> bool {
         if !ctx.my_turn() || ctx.phase() != Some(Phase::Main1) || !ctx.attack_locks().is_empty() {
             return false;
@@ -117,7 +123,7 @@ impl Strategy for MacroDd {
         ).filter(|_| !(crate::trial::on("macro-hole") && staples::hole_first(t, 2100))) {
             return t.pick(i);
         }
-        if !ctx.monsters_banished() {
+        if !ctx.monsters_banished() && !Self::locks_us(&ctx) {
             for code in [FISSURE, MACRO] {
                 if let Some(i) = t.activate(code) {
                     return t.pick(i);
@@ -154,6 +160,7 @@ impl Strategy for MacroDd {
             } else {
                 1800.0
             }),
+            (_, BANISHER) if Self::locks_us(&ctx) => None,
             (ChoiceKind::NormalSummon, BANISHER) => Some(if ctx.monsters_banished() {
                 1600.0
             } else {
@@ -189,7 +196,7 @@ impl Strategy for MacroDd {
     fn chain(&mut self, t: &Turn, index: usize) -> Option<Response> {
         let code = t.ctx.canonical(t.choice(index).code()?);
         Some(match code {
-            MACRO if !t.ctx.monsters_banished() => Response::new(45.0),
+            MACRO if !t.ctx.monsters_banished() && !Self::locks_us(&t.ctx) => Response::new(45.0),
             MACRO => Response::no(),
             RETURN if Self::return_worthwhile(&t.ctx) => Response::new(40.0),
             RETURN => Response::no(),

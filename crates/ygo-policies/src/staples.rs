@@ -632,6 +632,11 @@ fn opens_the_win(ctx: &Ctx, card: &CardView) -> bool {
     alone && attack > 0 && attack >= ctx.opp_lp()
 }
 
+/// Our Deck runs out before theirs, and soon: a card more is a turn less.
+pub fn thin_deck(ctx: &Ctx) -> bool {
+    ctx.deck_size(ctx.me) <= 10 && ctx.deck_size(ctx.me) <= ctx.deck_size(ctx.opp)
+}
+
 /// Banished, it comes back by itself at the end of the turn.
 fn comes_back(ctx: &Ctx, card: &CardView) -> bool {
     let code = card.code.map(|c| ctx.canonical(c));
@@ -801,6 +806,9 @@ fn not_worth_it<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
         if on("comes-back") && code == BOTTOMLESS_TRAP_HOLE && comes_back(&ctx, card) {
             return true;
         }
+        if crate::trial::on("boss-waits") && code == BOTTOMLESS_TRAP_HOLE && boss_to_come(&ctx, card) {
+            return true;
+        }
         return on("fodder") && alone && !does_more(&ctx, card) && battle_takes(t, card);
     }
     // An attack.
@@ -827,6 +835,9 @@ fn not_worth_it<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
     if on("comes-back") && code == DIMENSIONAL_PRISON && comes_back(&ctx, attacker) && lost < 1500 {
         return true;
     }
+    if crate::trial::on("boss-waits") && code == DIMENSIONAL_PRISON && lost < 1900 && boss_to_come(&ctx, attacker) {
+        return true;
+    }
     // Of the answers offered, one that holds the attacker for a turn goes to
     // the weaker attacker: the one that takes it is kept for the stronger.
     if on("cheap-first") && !HOLDS_AN_ATTACKER.contains(&code) {
@@ -835,6 +846,15 @@ fn not_worth_it<S: Strategy + ?Sized>(s: &S, t: &Turn, code: u32) -> bool {
         return holder && attacker.position.face_up && (stronger || ctx.threat(attacker) < 1900);
     }
     false
+}
+
+/// This is not what their deck wins with, and that is still to come: with
+/// one such answer of ours Set, and time to wait, it is kept.
+fn boss_to_come(ctx: &Ctx, card: &CardView) -> bool {
+    let bosses = ctx.their_bosses();
+    let boss = card.code.map_or(false, |c| bosses.contains(&ctx.canonical(c)));
+    let answers = ctx.set_backrow(ctx.me).iter().filter(|c| c.code.map_or(false, |k| [BOTTOMLESS_TRAP_HOLE, DIMENSIONAL_PRISON].contains(&ctx.canonical(k)))).count();
+    !bosses.is_empty() && !boss && card.attack < 2300 && answers < 2 && ctx.my_lp() > 4000
 }
 
 /// What Torrential Tribute would take from them, less what it takes from us.

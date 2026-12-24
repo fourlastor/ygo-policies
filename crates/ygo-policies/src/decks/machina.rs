@@ -77,7 +77,8 @@ impl Strategy for Machina {
         if let Some(i) = t.find(ChoiceKind::SpecialSummon, Some(CYBER_DRAGON), Some(Location::Hand)).filter(|_| !crate::staples::hole_first(t, 2100)) { return t.pick(i); }
         // The shared summon order deploys a Gadget / Gearframe and resolves
         // its search before paying Fortress's discard cost.
-        if ctx.main1() && t.has(ChoiceKind::EnterBattle) && ctx.deck_size(ctx.me) > 6 {
+        let thin = crate::trial::on("thin-deck") && crate::staples::thin_deck(&ctx);
+        if ctx.main1() && t.has(ChoiceKind::EnterBattle) && ctx.deck_size(ctx.me) > 6 && !thin {
             if let Some(i) = t.activate_from(CARD_TROOPER, Location::MonsterZone) { return t.pick(i); }
         }
         // Limiter Removal: doubled Machines on an open field.
@@ -170,6 +171,16 @@ impl Strategy for Machina {
             }
             _ => return None,
         })
+    }
+
+    /// What a Gadget finds for a full hand is discarded at the end of the
+    /// turn; and with the Deck running out no card is taken from it.
+    fn yes_no(&self, t: &Turn) -> Option<bool> {
+        let ctx = t.ctx;
+        let code = ctx.canonical(t.decision.subject?);
+        let gadget = matches!(code, RED_GADGET | GREEN_GADGET | YELLOW_GADGET);
+        let declines = gadget && ctx.hand_size(ctx.me) >= 6 || (gadget || code == MACHINA_GEARFRAME) && crate::staples::thin_deck(&ctx);
+        (crate::trial::on("thin-deck") && ctx.my_turn() && declines).then_some(false)
     }
 
     fn holds_back(&self) -> bool {
