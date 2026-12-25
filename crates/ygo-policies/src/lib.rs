@@ -3501,6 +3501,40 @@ mod tests {
         let mut policy = crate::registry::create("morphtronic", db).unwrap();
         assert_eq!(idle.choices[policy.choose(&obs, &idle)].kind, ChoiceKind::ChangePosition);
     }
+    /// Two cards for one: a Gem-Knight Fusion waits for what none of ours
+    /// beats, the end of the duel, or an empty field and a full hand.
+    #[test]
+    fn gem_knights_fuse_for_a_reason() {
+        use crate::cards::{races, types};
+        const FUSION: u32 = 1264319;
+        const GARNET: u32 = 91731841;
+        const TOURMALINE: u32 = 54620698;
+        const PRISMAURA: u32 = 93379652;
+        let mut cards = [creature(GARNET, 4, 1900, 0, 0x1047), creature(TOURMALINE, 4, 1600, 1800, 0x1047), creature(PRISMAURA, 7, 2450, 1400, 0x1047)];
+        cards[0].1.race = races::PYRO;
+        cards[1].1.race = races::THUNDER;
+        cards[2].1.kind |= types::FUSION;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(cards.into_iter().chain([printed(FUSION, types::SPELL, 0x1047)]).collect()));
+        let idle = decide(DecisionKind::Idle, None, vec![activate(FUSION, Location::Hand, 0), choice(ChoiceKind::EnterBattle), choice(ChoiceKind::EndTurn)]);
+        let fuses = |ours: &[u32], theirs: Option<i32>, held: &[u32], lp: i32| {
+            let mut obs = observation();
+            obs.turn = 3;
+            obs.life_points[1] = lp;
+            obs.cards = vec![card(0, Location::Extra, 0, PRISMAURA, false), card(0, Location::Hand, 0, FUSION, false)];
+            obs.cards.extend(held.iter().enumerate().map(|(i, code)| card(0, Location::Hand, i as u32 + 1, *code, false)));
+            obs.cards.extend(ours.iter().enumerate().map(|(i, code)| monster(0, i as u32, Some(*code), Position::FACE_UP_ATTACK, 1900, 0)));
+            obs.cards.extend(theirs.map(|attack| monster(1, 0, None, Position::FACE_UP_ATTACK, attack, 1000)));
+            crate::registry::create("gem-knight", db.clone()).unwrap().choose(&obs, &idle) == 0
+        };
+        let pair = [GARNET, TOURMALINE];
+        assert!(!fuses(&[GARNET], Some(1500), &pair, 8000), "Garnet beats it alone");
+        assert!(fuses(&[GARNET], Some(2300), &pair, 8000));
+        assert!(!fuses(&[GARNET], Some(2500), &pair, 8000), "nor does the Fusion");
+        assert!(!fuses(&[], None, &pair, 8000));
+        assert!(fuses(&[], None, &pair, 2400), "the attack that ends the duel");
+        assert!(fuses(&[], None, &[GARNET, TOURMALINE, TOURMALINE], 8000), "one of them could be Summoned, not three");
+    }
+
     #[test]
     fn gishki_searches_the_missing_ritual_piece() {
         use crate::cards::types;

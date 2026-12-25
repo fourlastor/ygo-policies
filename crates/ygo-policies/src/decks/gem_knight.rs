@@ -1,9 +1,13 @@
 //! Prismatic Forge: Armadillo/Alexandrite find materials, Thunder Dragon
 //! and Shell supply spare cards, and Gem-Knight Fusion recycles for follow-ups.
+//! A Fusion Summon is two or three cards for one: it waits for a monster that
+//! none of ours beats, for the attack that ends the duel, or, with nothing of
+//! ours on the field, for a hand of three monsters.
 use super::support;
 use crate::agent::{value, Response, Strategy, Turn};
+use crate::cards::races;
 use crate::ctx::Ctx;
-use crate::model::{Choice, ChoiceKind, Hint, Location, Member};
+use crate::model::{CardView, Choice, ChoiceKind, Hint, Location, Member};
 pub const DECK: &str = "Prismatic Forge";
 const FUSION: u32 = 1264319;
 const POLY: u32 = 24094653;
@@ -22,20 +26,73 @@ const CITRINE: u32 = 67985943;
 const TOPAZ: u32 = 49597193;
 const AQUA: u32 = 13108445;
 const PRISMA: u32 = 93379652;
+const GEM_KNIGHTS: u16 = 0x1047;
 #[derive(Clone, Default)]
 pub struct GemKnight;
 impl GemKnight {
+    /// ATK of the strongest Fusion Monster our hand and field make now: of a
+    /// Gem-Knight and the other material its text asks for.
+    fn best_fusion(ctx: &Ctx) -> i32 {
+        let cards: Vec<&CardView> = ctx
+            .hand()
+            .into_iter()
+            .chain(ctx.monsters(ctx.me))
+            .filter(|c| ctx.view_data(c).is_monster())
+            .collect();
+        let other = |fusion: u32, c: &CardView| match fusion {
+            RUBY => ctx.is(c, GARNET),
+            TOPAZ => ctx.is(c, TOURM),
+            AQUA => ctx.is(c, SAPPHIRE),
+            CITRINE => ctx.view_data(c).race & races::PYRO != 0,
+            _ => ctx.view_data(c).race & races::THUNDER != 0,
+        };
+        let made = |fusion: u32| {
+            cards.iter().any(|a| {
+                other(fusion, a)
+                    && cards
+                        .iter()
+                        .any(|b| b.at != a.at && ctx.view_data(b).in_set(GEM_KNIGHTS))
+            })
+        };
+        ctx.pile(ctx.me, Location::Extra)
+            .into_iter()
+            .filter_map(|c| c.code.map(|code| ctx.canonical(code)))
+            .filter(|code| matches!(*code, RUBY | CITRINE | TOPAZ | AQUA | PRISMA) && made(*code))
+            .map(|code| ctx.data(code).attack)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Two or three cards for one: worth it where the Fusion Monster beats
+    /// what none of ours beats, where its attack ends the duel, or where
+    /// nothing of ours stands and the hand holds more than it can Summon.
+    fn fusion_pays(t: &Turn) -> bool {
+        let ctx = t.ctx;
+        let fusion = Self::best_fusion(&ctx);
+        let theirs = ctx.opp_best_attack();
+        let beats = theirs > 0 && ctx.my_best_attack() <= theirs && fusion > theirs;
+        let ends = t.has(ChoiceKind::EnterBattle)
+            && ctx.monsters(ctx.opp).is_empty()
+            && fusion >= ctx.opp_lp();
+        let held = ctx
+            .hand()
+            .iter()
+            .filter(|c| ctx.view_data(c).is_monster())
+            .count();
+        beats || ends || (ctx.monsters(ctx.me).is_empty() && held >= 3)
+    }
+
     fn enhance(&self, t: &Turn) -> Response {
         let ctx = t.ctx;
         let theirs = ctx
             .graveyard(ctx.me)
             .into_iter()
-            .filter(|c| ctx.view_data(c).in_set(0x1047))
+            .filter(|c| ctx.view_data(c).in_set(GEM_KNIGHTS))
             .max_by_key(|c| value(self, &ctx, c.code, Some(c)));
         let ours = ctx
             .monsters(ctx.me)
             .into_iter()
-            .filter(|c| ctx.view_data(c).in_set(0x1047))
+            .filter(|c| ctx.view_data(c).in_set(GEM_KNIGHTS))
             .min_by_key(|c| value(self, &ctx, c.code, Some(c)));
         if let (Some(a), Some(b)) = (ours, theirs) {
             if value(self, &ctx, b.code, Some(b)) > value(self, &ctx, a.code, Some(a)) + 500 {
@@ -99,7 +156,7 @@ impl Strategy for GemKnight {
                 .monsters(ctx.me)
                 .iter()
                 .any(|c| c.position.face_up && ctx.view_data(c).is_extra() && c.attack >= 2000);
-        if !attack_first {
+        if !attack_first && Self::fusion_pays(t) {
             if let Some(i) = t.activate_from(FUSION, Location::Hand) {
                 return t.pick(i);
             }
@@ -174,7 +231,12 @@ impl Strategy for GemKnight {
                     _ => 1000.0,
                 }
             } else {
-                value(self, &ctx, Some(code), None) as f64
+                // The Fusion Monster that beats what none of ours does.
+                let theirs = ctx.opp_best_attack();
+                let beats = m.at.location == Location::Extra
+                    && ctx.my_best_attack() <= theirs
+                    && ctx.data(code).attack > theirs;
+                value(self, &ctx, Some(code), None) as f64 + if beats { 3000.0 } else { 0.0 }
             });
         }
         if t.decision.hint == Hint::ToGraveyard
