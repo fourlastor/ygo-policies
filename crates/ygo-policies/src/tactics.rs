@@ -56,11 +56,16 @@ pub fn normal_summon<S: Strategy + ?Sized>(s: &S, t: &Turn) -> Option<usize> {
                     }
                 }
                 // An attacker (1600 ATK and more, 1200 DEF and less) is not
-                // Set: face-down it holds nothing.
+                // Set: face-down it holds nothing. To a pilot that knows its
+                // list 1400 ATK is one, whatever its DEF; and on the first
+                // turn, when nothing can attack yet, a smaller body that holds
+                // at least as well as it hits is Set.
+                let known = !ctx.list.is_empty();
                 let attack = ctx.attack_once_up(code);
-                let attacker = attack >= 1600 && data.defense <= 1200;
+                let attacker = if known { attack >= 1400 } else { attack >= 1600 && data.defense <= 1200 };
+                let waits = known && ctx.obs.turn == 1 && attack < 1400 && data.defense >= attack;
                 let flip = data.is(types::FLIP);
-                let face_up_ok = attack >= threat || opp_empty || attacker;
+                let face_up_ok = !waits && (attack >= threat || opp_empty || attacker);
                 if choice.kind == ChoiceKind::SetMonster {
                     if face_up_ok && !flip {
                         continue;
@@ -667,5 +672,73 @@ mod extra_summon_tests {
         assert_eq!(extra_deck_summon(&rules, &turn), Some(0));
         for _ in 0..3 { turn.pick(0); }
         assert_eq!(extra_deck_summon(&rules, &turn), None);
+    }
+}
+
+#[cfg(test)]
+mod normal_summon_tests {
+    use super::*;
+    use crate::agent::Memory;
+    use crate::cards::{CardData, MemoryCards};
+    use crate::model::{Choice, Decision, DecisionKind, Hint, Member, Observation, Phase, Position};
+
+    const BODY: u32 = 900008200;
+
+    /// What is done with one monster in hand, against a monster of 2000 ATK or
+    /// an open field: `Some(true)` Summoned, `Some(false)` Set.
+    fn done(turn: u32, attack: i32, defense: i32, open_field: bool, known: bool) -> Option<bool> {
+        let threat = CardView {
+            at: CardRef { controller: 1, location: Location::MonsterZone, sequence: 0 },
+            code: Some(900008201), position: Position::FACE_UP_ATTACK, attack: 2000, defense: 0,
+            level: 4, can_attack: true, battles: 0, counters: 0, coin_effect: None, negated: false,
+        };
+        let obs = Observation { me: 0, turn, turn_player: Some(0), phase: Some(Phase::Main1),
+            life_points: [8000; 2], cards: if open_field { vec![] } else { vec![threat] },
+            pile_sizes: vec![], chain: vec![], battle_attacker: None, battle_target: None,
+            event_cards: vec![], summon_used: false, chain_known: true, can_attack_known: true,
+            coin_toss: None };
+        let database = MemoryCards([(BODY, CardData { code: BODY, attack, defense, level: 4,
+            kind: types::MONSTER, ..CardData::default() })].into_iter().collect());
+        let choices = [ChoiceKind::NormalSummon, ChoiceKind::SetMonster].into_iter().map(|kind| Choice {
+            kind, card: Some(Member { at: CardRef { controller: 0, location: Location::Hand, sequence: 0 },
+                code: Some(BODY), value: 0, required: false }),
+            members: vec![], description: 0, place: None }).collect();
+        let prompt = Decision { kind: DecisionKind::Idle, hint: Hint::None, minimum: 0, maximum: 0,
+            selected: vec![], subject: None, choices };
+        let list = if known { vec![BODY; 3] } else { vec![] };
+        let mut memory = Memory::default();
+        let mut ctx = Ctx::new(&obs, &database);
+        ctx.list = &list;
+        let turn = Turn { ctx, decision: &prompt, memory: &mut memory };
+        struct Plain;
+        impl Strategy for Plain {}
+        normal_summon(&Plain, &turn).map(|i| i == 0)
+    }
+
+    #[test]
+    fn an_attacker_of_1400_stands_before_a_larger_one_where_the_list_is_known() {
+        for (attack, defense, known, summoned) in [
+            (1400, 1500, true, true),
+            (1300, 0, true, false),
+            (1400, 1000, false, false),
+            (1600, 1200, false, true),
+            (1600, 1500, false, false),
+            (1600, 1500, true, true),
+        ] {
+            assert_eq!(done(3, attack, defense, false, known), Some(summoned), "{attack}/{defense}, known {known}");
+        }
+    }
+
+    #[test]
+    fn a_small_body_that_holds_is_set_on_the_first_turn_alone() {
+        for (turn, attack, defense, known, summoned) in [
+            (1, 1000, 1500, true, false),
+            (1, 1000, 500, true, true),
+            (1, 1400, 2000, true, true),
+            (1, 1000, 1500, false, true),
+            (2, 1000, 1500, true, true),
+        ] {
+            assert_eq!(done(turn, attack, defense, true, known), Some(summoned), "turn {turn}, {attack}/{defense}, known {known}");
+        }
     }
 }

@@ -819,7 +819,17 @@ fn position<S: Strategy>(s: &S, t: &Turn) -> Option<usize> {
     let preferred = s.position(t, code).unwrap_or_else(|| {
         let data = ctx.data(code);
         let attack = data.attack;
-        if attack >= ctx.opp_best_attack() || ctx.monsters(ctx.opp).is_empty() {
+        // One with a battle to win this turn does not lie down before what else
+        // stands there, where its Defense would not hold either.
+        let strikes = !ctx.list.is_empty()
+            && ctx.my_turn()
+            && ctx.main1()
+            && ctx.obs.turn > 1
+            && attack >= 1000
+            && data.defense < ctx.opp_best_attack()
+            && ctx.attack_locks().is_empty()
+            && ctx.monsters(ctx.opp).iter().any(|c| c.position.face_up && ctx.battle_stat(c) < attack && !ctx.battle_proof(c));
+        if strikes || attack >= ctx.opp_best_attack() || ctx.monsters(ctx.opp).is_empty() {
             Position::FACE_UP_ATTACK
         } else if data.defense > attack {
             Position::FACE_UP_DEFENSE
@@ -1126,5 +1136,37 @@ mod commit_tests {
         prompt.minimum=1;
         prompt.selected.push(CardRef { controller:0,location:Location::Deck,sequence:10 });
         assert_eq!(agent.choose(&observation(),&prompt),1);
+    }
+
+    #[test]
+    fn a_body_with_a_battle_to_win_stands_where_its_defense_would_not_hold() {
+        use crate::cards::{types, CardData};
+        let theirs = |sequence, attack| CardView {
+            at: CardRef { controller: 1, location: Location::MonsterZone, sequence }, code: Some(100 + sequence),
+            position: Position::FACE_UP_ATTACK, attack, defense: 0, level: 4, can_attack: true, battles: 0,
+            counters: 0, coin_effect: None, negated: false,
+        };
+        let database = |defense| Arc::new(MemoryCards([(200, 1500, defense), (100, 2000, 0), (101, 1000, 0)].into_iter()
+            .map(|(code, attack, defense)| (code, CardData { code, attack, defense, level: 4,
+                kind: types::MONSTER, ..CardData::default() })).collect()));
+        let mut prompt = decision(DecisionKind::Position, vec![
+            choice(ChoiceKind::Position(Position::FACE_UP_ATTACK), 200),
+            choice(ChoiceKind::Position(Position::FACE_UP_DEFENSE), 200),
+        ]);
+        prompt.subject = Some(200);
+        // Their 2000 and a 1000 to beat; and the 2000 alone.
+        for (turn, defense, second, list, stands) in [
+            (3, 1600, true, vec![200; 3], true),
+            (3, 1600, false, vec![200; 3], false),
+            (3, 2100, true, vec![200; 3], false),
+            (1, 1600, true, vec![200; 3], false),
+            (3, 1600, true, vec![], false),
+        ] {
+            let mut obs = observation();
+            obs.turn = turn;
+            obs.cards = if second { vec![theirs(0, 2000), theirs(1, 1000)] } else { vec![theirs(0, 2000)] };
+            let mut agent = Agent::new(Planner::default(), database(defense)).with_list(&list);
+            assert_eq!(agent.choose(&obs, &prompt) == 0, stands, "turn {turn}, {defense} DEF, a second {second}, {} cards told", list.len());
+        }
     }
 }
