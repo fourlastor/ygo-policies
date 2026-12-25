@@ -1,0 +1,9 @@
+[package]
+name = "ygo-policies-themes"
+description = "Pilots of deck themes, each for every list of its theme"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+ygo-policies.workspace = true

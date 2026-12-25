@@ -175,7 +175,7 @@ pub unsafe extern "C" fn ygo_policy_create_seeded(
             other => return Err(format!("seat must be 0, 1 or -1, got {other}")),
         };
         let db = cards(text(cards_cdb_path, "cards_cdb_path")?)?;
-        let policy = registry::create_seeded(id, db.clone(), seed).ok_or_else(|| format!("unknown policy {id:?}"))?;
+        let policy = ygo_policies_themes::create_seeded(id, db.clone(), seed).ok_or_else(|| format!("unknown policy {id:?}"))?;
         Ok(YgoPolicy::handle(Player::Plain(Seat::new(policy, db, seat))))
     })
 }
@@ -498,7 +498,10 @@ pub extern "C" fn ygo_policy_catalog() -> *const c_char {
     static CATALOG: OnceLock<CString> = OnceLock::new();
     CATALOG
         .get_or_init(|| {
-            let entries: Vec<_> = registry::POLICIES.iter().map(|e| json!({ "id": e.id, "deck": e.deck })).collect();
+            let decks = registry::POLICIES.iter().map(|e| (e.id, e.deck, "decks"));
+            let themes = ygo_policies_themes::THEMES.iter().copied().flatten().map(|e| (e.id, e.deck, "themes"));
+            let entries: Vec<_> =
+                decks.chain(themes).map(|(id, deck, folder)| json!({ "id": id, "deck": deck, "folder": folder })).collect();
             CString::new(serde_json::Value::from(entries).to_string()).unwrap_or_default()
         })
         .as_ptr()
@@ -509,6 +512,18 @@ mod tests {
     use super::*;
     use ygo_policies::cards::{effect_categories, effect_locations, effect_types, types, CardData, EffectDescriptor, EffectProfiles, MemoryCards};
     use ygo_policies_ocgcore::wire::{location, msg, Writer};
+
+    #[test]
+    fn the_catalog_says_where_each_list_lies() {
+        let catalog = unsafe { CStr::from_ptr(ygo_policy_catalog()) }.to_str().unwrap();
+        let entries: Vec<serde_json::Value> = serde_json::from_str(catalog).unwrap();
+        assert!(entries.len() > registry::POLICIES.len());
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        for entry in entries {
+            let (folder, deck) = (entry["folder"].as_str().unwrap(), entry["deck"].as_str().unwrap());
+            assert!(root.join(folder).join(format!("{deck}.ydk")).is_file(), "{entry}");
+        }
+    }
 
     // Invented identity: the behavior below follows the supplied public effect
     // declaration, not a recognized staple, deck family or benchmark card.

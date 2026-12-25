@@ -29,11 +29,24 @@ struct Job {
     seat: usize,
 }
 
-fn names(spec: &str, catalog: &std::collections::HashMap<String, String>) -> Result<Vec<String>> {
+/// Where a policy's list lies: in `decks`, or in the checkout's `themes`.
+fn deck_file(root: &Path, decks: &Path, deck: &str) -> PathBuf {
+    let (file, own) = (format!("{deck}.ydk"), decks.join(format!("{deck}.ydk")));
+    [own.clone(), root.join("themes").join(file)].into_iter().find(|path| path.is_file()).unwrap_or(own)
+}
+
+/// The policies a list of names stands for. `all` is every one whose deck lies
+/// in `decks`, `themes` every other; `vylon-*` is every one that begins so.
+fn names(spec: &str, catalog: &std::collections::HashMap<String, String>, decks: &Path) -> Result<Vec<String>> {
+    let here = |deck: &String| decks.join(format!("{deck}.ydk")).is_file();
     let mut result: Vec<_> = match spec {
-        "all" => catalog.keys().cloned().collect(),
+        "all" => catalog.iter().filter(|(_, deck)| here(deck)).map(|(name, _)| name.clone()).collect(),
+        "themes" => catalog.iter().filter(|(_, deck)| !here(deck)).map(|(name, _)| name.clone()).collect(),
         "existing" => EXISTING.split(',').map(str::to_owned).collect(),
-        _ => spec.split(',').map(str::to_owned).collect(),
+        _ => spec.split(',').flat_map(|name| match name.strip_suffix('*') {
+            Some(begin) => catalog.keys().filter(|id| id.starts_with(begin)).cloned().collect(),
+            None => vec![name.to_owned()],
+        }).collect(),
     };
     result.sort();
     result.dedup();
@@ -213,6 +226,8 @@ fn help() {
   --library PATH (matchup/round-robin; defaults to target/release/libygo_policies.so)\n\
   --core PATH (optional external OCGCore; default builds the pinned vendor engine)\n\
   --cards PATH --scripts DIR --decks DIR (default to this checkout's vendor/decks)\n\
+  Policies are named by id, a comma between them: all is every deck of --decks, themes every list\n\
+  of themes/, vylon-* every id that begins so.\n\
   --reference existing (ranking reference pool; all or comma-separated ids also work)\n\
   --limit 4096 --trace true --markdown PATH\n\
   --first POLICY (that policy goes first in every game; default: seats alternate)\n\
@@ -275,7 +290,8 @@ the last one) and tells it turn by turn with nothing hidden (to --output, else p
   --recheck true also asks the policy that played, as --library has it now, at each of its\n\
   decisions, and says where it would answer otherwise; --ask NAME asks that policy instead\n\
   (a deck's specialist, in the seat of the generic that played its deck). The asked policy\n\
-  follows the duel as played: after a disagreement it remembers the recorded answer."
+  follows the duel as played: after a disagreement it remembers the recorded answer.\n\
+  --every true tells every row of a .jsonl, one after the other."
     );
 }
 
@@ -325,6 +341,7 @@ fn run() -> Result<()> {
             "--report",
             "--duel",
             "--recheck",
+            "--every",
             "--worlds",
             "--confirm",
             "--final",
@@ -436,10 +453,25 @@ fn run() -> Result<()> {
         return generic_run(&args, &root, &cards, &scripts, &decks, core_path.as_deref(), &output);
     }
     if mode == "replay" {
-        // A duel from Beat Claudi-oh's log, played again and told.
+        // A duel from Beat Claudi-oh's log, played again and told; or every
+        // duel of a run, one after the other.
+        let (input, which) = (required("--input")?, args.get("--which").map(String::as_str));
         let duel = args.get("--duel").map(|v| v.parse().map_err(|_| "Invalid --duel".to_string())).transpose()?;
-        let record = replay::load(&required("--input")?, duel, args.get("--which").map(String::as_str))?;
         let mut core = Core::open(core_path.as_deref(), &cards, &scripts)?;
+        if args.get("--every").is_some_and(|every| every == "true") {
+            let names = replay::names(&cards)?;
+            let rows = std::fs::read_to_string(&input).map_err(|e| format!("{}: {e}", input.display()))?.lines().filter(|line| !line.trim().is_empty()).count();
+            let mut out: Box<dyn std::io::Write> = match args.get("--output") {
+                Some(path) => Box::new(std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| format!("{path}: {e}"))?)),
+                None => Box::new(std::io::stdout().lock()),
+            };
+            for row in 0..rows as i64 {
+                let record = replay::load(&input, Some(row), which)?;
+                write!(out, "{}", replay::narrate(&mut core, &record, &names, None)?).map_err(|e| e.to_string())?;
+            }
+            return out.flush().map_err(|e| e.to_string());
+        }
+        let record = replay::load(&input, duel, which)?;
         // The policy that played, as it is built now, asked at each of its decisions.
         let library = match args.get("--recheck").map(String::as_str).unwrap_or("false") {
             "true" => {
@@ -555,6 +587,7 @@ fn run() -> Result<()> {
     let pilots = names(
         args.get("--policies").map(String::as_str).unwrap_or("all"),
         &catalog,
+        &decks,
     )?;
     let opponents = if mode == "round-robin" {
         pilots.clone()
@@ -564,6 +597,7 @@ fn run() -> Result<()> {
                 .map(String::as_str)
                 .unwrap_or("existing"),
             &catalog,
+            &decks,
         )?
     };
     if mode == "round-robin" && args.contains_key("--opponents") {
@@ -581,6 +615,7 @@ fn run() -> Result<()> {
             .map(String::as_str)
             .unwrap_or("existing"),
         &catalog,
+        &decks,
     )?;
     let games = number("--games", 64)?;
     let workers = number("--workers", 4)?;
@@ -637,7 +672,7 @@ fn run() -> Result<()> {
     let mut deck_map = BTreeMap::new();
     let mut deck_ids = BTreeMap::new();
     for name in pilots.iter().chain(&opponents) {
-        let file = decks.join(format!("{}.ydk", catalog[name]));
+        let file = deck_file(&root, &decks, &catalog[name]);
         deck_map.insert(name.clone(), Deck::load(&file)?);
         deck_ids.insert(name.clone(), file_identity(&file));
     }
@@ -1122,6 +1157,7 @@ fn generic_run(
     let pilots = names(
         args.get("--policies").map(String::as_str).unwrap_or("all"),
         &catalog,
+        decks,
     )?;
     let games = number("--games", 64)?;
     let workers = number("--workers", 4)?;
@@ -1281,7 +1317,7 @@ fn generic_run(
     let mut deck_map = BTreeMap::new();
     let mut deck_ids = BTreeMap::new();
     for name in &pilots {
-        let file = decks.join(format!("{}.ydk", catalog[name]));
+        let file = deck_file(root, decks, &catalog[name]);
         deck_map.insert(name.clone(), Deck::load(&file)?);
         deck_ids.insert(name.clone(), file_identity(&file));
     }

@@ -105,11 +105,21 @@ fn parse_args() -> Result<Args, String> {
     Ok(args)
 }
 
-/// The deck lists shipped with the policies.
-fn decks_dir() -> PathBuf {
-    std::env::var_os("YGO_POLICIES_DECKS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../decks"))
+/// Every policy and its deck: the registry's, then the themes'.
+fn policies() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let themes = ygo_policies_themes::THEMES.iter().copied().flatten().map(|entry| (entry.id, entry.deck));
+    registry::POLICIES.iter().map(|entry| (entry.id, entry.deck)).chain(themes)
+}
+
+/// The list a policy plays, as shipped: in `decks/`, or in `themes/`.
+fn shipped(deck: &str) -> PathBuf {
+    let file = format!("{deck}.ydk");
+    if let Some(dir) = std::env::var_os("YGO_POLICIES_DECKS") {
+        return PathBuf::from(dir).join(file);
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let theme = root.join("themes").join(&file);
+    if theme.is_file() { theme } else { root.join("decks").join(file) }
 }
 
 fn replay(trace: &Path, policy: &str, db: Arc<dyn CardDatabase>, names: &Names) -> Result<(), String> {
@@ -121,7 +131,7 @@ fn replay(trace: &Path, policy: &str, db: Arc<dyn CardDatabase>, names: &Names) 
         match entry {
             Entry::Received(message) => {
                 if message.first() == Some(&msg::START) {
-                    seat = Some(Seat::new(registry::create(policy, db.clone()).unwrap(), db.clone(), None));
+                    seat = Some(Seat::new(ygo_policies_themes::create_seeded(policy, db.clone(), 0).unwrap(), db.clone(), None));
                 }
                 let Some(seat) = seat.as_mut() else { continue };
                 if let Some(response) = seat.feed(&message).map_err(|e| e.to_string())? {
@@ -148,13 +158,13 @@ fn replay(trace: &Path, policy: &str, db: Arc<dyn CardDatabase>, names: &Names) 
 fn run() -> Result<(), String> {
     let args = parse_args()?;
     if args.list {
-        for entry in registry::POLICIES {
-            println!("{:12} {}", entry.id, entry.deck);
+        for (id, deck) in policies() {
+            println!("{id:12} {deck}");
         }
         return Ok(());
     }
     let policy = args.policy.clone().ok_or_else(|| format!("--policy is required\n{USAGE}"))?;
-    let entry = registry::find(&policy).ok_or_else(|| format!("unknown policy {policy:?} (see --list)"))?;
+    let (_, deck) = policies().find(|(id, _)| *id == policy).ok_or_else(|| format!("unknown policy {policy:?} (see --list)"))?;
     let cards = args.cards.clone().ok_or_else(|| format!("--cards is required\n{USAGE}"))?;
     let db: Arc<dyn CardDatabase> =
         Arc::new(SqliteCards::open(&cards).map_err(|e| format!("{}: {e}", cards.display()))?);
@@ -162,7 +172,7 @@ fn run() -> Result<(), String> {
     if let Some(trace) = &args.replay {
         return replay(trace, &policy, db, &names());
     }
-    let deck_path = args.deck.clone().unwrap_or_else(|| decks_dir().join(format!("{}.ydk", entry.deck)));
+    let deck_path = args.deck.clone().unwrap_or_else(|| shipped(deck));
     let deck = ydk::load(&deck_path).map_err(|e| format!("{}: {e}", deck_path.display()))?;
     let config = Config {
         name: args.name.clone().unwrap_or_else(|| format!("[AI] {policy}")),
@@ -178,7 +188,7 @@ fn run() -> Result<(), String> {
         .map_or(0, |elapsed| elapsed.as_nanos() as u64);
     let mut new_seat = || {
         seed = seed.wrapping_add(1);
-        Seat::new(registry::create_seeded(&policy, db.clone(), seed).unwrap(), db.clone(), None)
+        Seat::new(ygo_policies_themes::create_seeded(&policy, db.clone(), seed).unwrap(), db.clone(), None)
     };
     for duel in 1..=args.duels {
         let started = Instant::now();

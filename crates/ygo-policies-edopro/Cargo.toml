@@ -12,4 +12,5 @@ path = "src/main.rs"
 [dependencies]
 ygo-policies.workspace = true
 ygo-policies-ocgcore = { workspace = true, features = ["sqlite"] }
+ygo-policies-themes.workspace = true
 rusqlite.workspace = true

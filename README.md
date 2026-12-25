@@ -118,6 +118,27 @@ The four newest decks have [initial validation](benchmarks/four-new-decks.md)
 and await a full ranking refresh. [DECK-IDEAS.md](DECK-IDEAS.md) records other
 engines and play styles available in the pool for future additions.
 
+### Themes
+
+[`themes/`](themes/README.md) holds 552 more lists, of 113 deck themes: four or five of most, which share a
+core and win in different ways. They are made to be different from each other and to use the pool, so few of
+the Spells and Traps that every deck plays are in them; with `decks/` they hold 3,683 of its 4,066 cards.
+
+One pilot plays every list of its theme (`crates/ygo-policies-themes`), so it speaks of the theme's cards
+and never of a list. It writes only what it knows better than what stands below it: first the cards that
+many themes share, then the `generic` policy, which here is told what its Deck is made of. Where a theme
+is one of the archetypes above, that deck's own policy stands between. The id of a policy is the name of
+its list:
+
+```bash
+target/release/policy-bench matchup --policies 'vylon-*' --opponents existing --games 64 --output vylon.jsonl
+cargo run --release --bin edopro-bot -- --policy vylon-trident-synchro --cards ~/EDOPro/cards.cdb
+```
+
+Against twelve of the decks above with their own policies, none of them used while the pilots were written,
+the 552 lists win 16.5% of their duels with the `generic` policy and 29.5% with their themes' pilots
+(+13.0 ± 0.3 points, 26,495 deals).
+
 ## Layout
 
 - `crates/ygo-policies`: engine-agnostic model (`Observation`, `Decision`), the
@@ -129,6 +150,8 @@ engines and play styles available in the pool for future additions.
   what the engine does with each one ([Card knowledge](#card-knowledge)), and
   is looked up only by the code the seat can see, so the opponent's face-down
   cards stay unknown.
+- `crates/ygo-policies-themes`: the pilots of [the themes](#themes), one for
+  every list of its theme, and the cards those themes share (`shared/`).
 - `crates/ygo-policies-ocgcore`: the OCGCore front end. It contains the message
   parser, redaction, the event-driven projection, and the decision/response
   encoding, plus `Seat`, the thing you feed. `SqliteCards` reads `cards.cdb`.

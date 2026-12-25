@@ -142,7 +142,8 @@ void ygo_policy_destroy(YgoPolicy *policy);
 /* The last error on this thread, or NULL. */
 const char *ygo_policy_last_error(void);
 
-/* JSON array of {"id", "deck"}: every policy and the deck it pilots (see decks/). */
+/* JSON array of {"id", "deck", "folder"}: every policy, the deck it pilots, and
+   the folder its list DECK.ydk lies in: "decks", or "themes" for a theme's. */
 const char *ygo_policy_catalog(void);
 
 #ifdef __cplusplus

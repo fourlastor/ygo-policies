@@ -41,6 +41,11 @@ target/release/policy-bench round-robin \
   --policies all --games 256 --workers 6 \
   --output tournament.jsonl --markdown DECK-TIER-LIST.md
 
+# Every list of one theme against every deck of decks/.
+target/release/policy-bench matchup \
+  --policies 'vylon-*' --opponents all --games 16 \
+  --output vylon-matchups.jsonl
+
 # Rebuild a ranking from saved results, without replaying any games.
 target/release/policy-bench rank \
   --input tournament.jsonl --markdown DECK-TIER-LIST.md
@@ -48,8 +53,9 @@ target/release/policy-bench rank \
 
 The default library is `target/release/libygo_policies.so` (the platform's shared
 library suffix is used). `--library PATH` selects another build. Policy/deck names
-come from that library's catalog. `--policies` and `--opponents` accept `all`,
-`existing` (the original 13 policies), or comma-separated policy IDs.
+come from that library's catalog. `--policies` and `--opponents` accept `all` (every
+deck of `decks/`), `themes` (every list of `themes/`), `existing` (the original 13
+policies), or comma-separated policy IDs, where `vylon-*` is every ID that begins so.
 
 Ranks use a Bradley–Terry fit centered at 1500 within the measured pool, with a
 half-win prior on each observed matchup to keep undefeated results finite. The
