@@ -5033,7 +5033,7 @@ mod tests {
         let idle = decide(DecisionKind::Idle, None, vec![from_hand(ChoiceKind::NormalSummon, VISIONARY, 0), choice(ChoiceKind::EndTurn)]);
         let mut policy = crate::registry::create("gravekeeper", db.clone()).unwrap();
         assert_eq!(policy.choose(&obs, &idle), 0, "one Gravekeeper pays the alternative Tribute procedure");
-        let options = decide(DecisionKind::Option, Some(VISIONARY), vec![Choice { description: 1, ..choice(ChoiceKind::Option) }, Choice { description: (VISIONARY as u64) << 4, ..choice(ChoiceKind::Option) }]);
+        let options = decide(DecisionKind::Option, Some(VISIONARY), vec![Choice { description: 1, ..choice(ChoiceKind::Option) }, Choice { description: (VISIONARY as u64) << 20, ..choice(ChoiceKind::Option) }]);
         assert_eq!(policy.choose(&obs, &options), 1, "use the one-Tribute procedure when both are offered");
         obs.cards.clear();
         let mut policy = crate::registry::create("gravekeeper", db).unwrap();

@@ -323,8 +323,9 @@ impl Strategy for Gravekeeper {
         })
     }
 
+    /// Visionary comes for one Gravekeeper, not for two monsters.
     fn option(&self, t: &Turn) -> Option<usize> {
-        t.choices().find(|(_, c)| c.description == ((VISIONARY as u64) << 4)).map(|(i, _)| i)
+        t.choices().find(|(_, c)| c.description == (VISIONARY as u64) << 20).map(|(i, _)| i)
     }
 
     fn position(&self, t: &Turn, code: u32) -> Option<Position> {
