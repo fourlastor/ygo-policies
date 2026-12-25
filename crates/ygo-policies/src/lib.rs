@@ -4532,11 +4532,39 @@ mod tests {
         obs.cards = vec![card(0, Location::Hand, 0, QUEEN, false)];
         let idle = decide(DecisionKind::Idle, None, vec![activate(QUEEN, Location::Hand, 0),
             from_hand(ChoiceKind::NormalSummon, QUEEN, 0), choice(ChoiceKind::EndTurn)]);
-        let mut policy = crate::registry::create("harpie", db.clone()).unwrap();
-        assert_eq!(policy.choose(&obs, &idle), 1);
-        obs.cards.push(CardView { code: None, ..card(1, Location::SpellTrapZone, 0, 0, false) });
         let mut policy = crate::registry::create("harpie", db).unwrap();
-        assert_eq!(policy.choose(&obs, &idle), 0);
+        assert_eq!(policy.choose(&obs, &idle), 1);
+    }
+
+    /// Queen is discarded for the Hunting Ground where another Lady comes
+    /// under it this turn; alone, or after the Normal Summon, she is kept.
+    #[test]
+    fn harpie_discards_queen_only_for_another_lady() {
+        const QUEEN: u32 = 75064463;
+        const LADY: u32 = 91932350;
+        const EGOTIST: u32 = 90219263;
+        let db: Arc<dyn crate::CardDatabase> = Arc::new(MemoryCards(
+            [creature(QUEEN, 4, 1900, 1200, 0x64), creature(LADY, 4, 1300, 1400, 0x64)].into_iter().collect(),
+        ));
+        let chosen = |obs: &Observation, choices: Vec<Choice>| {
+            let idle = decide(DecisionKind::Idle, None, choices);
+            let choice = &idle.choices[crate::registry::create("harpie", db.clone()).unwrap().choose(obs, &idle)];
+            (choice.kind, choice.code())
+        };
+        let discard = || activate(QUEEN, Location::Hand, 0);
+        let mut obs = observation();
+        obs.turn = 3;
+        obs.cards = vec![card(0, Location::Hand, 0, QUEEN, false), CardView { code: None, ..card(1, Location::SpellTrapZone, 0, 0, false) }];
+        let queen = from_hand(ChoiceKind::NormalSummon, QUEEN, 0);
+        assert_eq!(chosen(&obs, vec![discard(), queen.clone(), choice(ChoiceKind::EndTurn)]), (ChoiceKind::NormalSummon, Some(QUEEN)));
+        obs.cards.push(card(0, Location::Hand, 1, LADY, false));
+        let both = vec![discard(), queen, from_hand(ChoiceKind::NormalSummon, LADY, 1), choice(ChoiceKind::EndTurn)];
+        assert_eq!(chosen(&obs, both), (ChoiceKind::Activate, Some(QUEEN)));
+        assert_eq!(chosen(&obs, vec![discard(), choice(ChoiceKind::EndTurn)]).0, ChoiceKind::EndTurn);
+        // Elegant Egotist brings one out of the Deck beside the Lady on the field.
+        obs.cards[2] = card(0, Location::Hand, 1, EGOTIST, false);
+        obs.cards.push(monster(0, 0, Some(LADY), Position::FACE_UP_ATTACK, 1300, 1400));
+        assert_eq!(chosen(&obs, vec![discard(), choice(ChoiceKind::EndTurn)]), (ChoiceKind::Activate, Some(QUEEN)));
     }
 
     #[test]

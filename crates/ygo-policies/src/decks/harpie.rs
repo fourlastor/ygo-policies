@@ -6,10 +6,11 @@
 //! can: Normal Summons, Elegant Egotist (another Lady, or Harpie Lady
 //! Sisters, from the Deck), and Hysteric Party (Ladies back from the
 //! Graveyard). Mist Valley Falcon returns set backrow before other attackers.
-//! Queen searches Hunting Ground when opposing backrow makes it useful.
-//! Harpie's Pet Baby Dragon
-//! shields the other Harpies from attacks, doubles, and with three Harpies
-//! destroys a card each turn; Harpie's Pet Dragon grows with the Ladies.
+//! Queen, the best body of the deck, searches Hunting Ground when opposing
+//! backrow makes it useful and another Lady comes under it this turn.
+//! Harpie's Pet Baby Dragon shields the other Harpies from attacks, doubles,
+//! and with three Harpies destroys a card each turn; Harpie's Pet Dragon
+//! grows with the Ladies.
 //! Triangle Ecstasy Spark raises the Sisters to 2700 and shuts off Traps.
 
 use crate::agent::{value, Response, Strategy, Turn};
@@ -72,6 +73,16 @@ impl Harpie {
         Self::ground_up(ctx) || ctx.face_up_on_field(ctx.me, RISING_AIR_CURRENT)
     }
 
+    /// Another Lady than the Queen we would discard comes this turn: Normal
+    /// Summoned from the hand, or out of the Deck by Elegant Egotist.
+    fn another_lady(t: &Turn) -> bool {
+        let ctx = t.ctx;
+        let held = ctx.hand().iter().filter(|c| Self::is_lady(&ctx, c)).count();
+        let summoned = held >= 2
+            && t.choices().any(|(_, c)| c.kind == ChoiceKind::NormalSummon && t.view(c).map_or(false, |v| Self::is_lady(&ctx, v)));
+        summoned || (Self::ladies_up(&ctx) >= 1 && ctx.in_hand(ELEGANT_EGOTIST) && ctx.free_monster_zones(ctx.me) > 0)
+    }
+
     /// Icarus Attack: our cheapest Winged Beast for two of their cards.
     fn icarus_targets<'a>(ctx: &Ctx<'a>) -> Vec<&'a CardView> {
         let mut targets: Vec<_> = ctx.monsters(ctx.opp).into_iter().chain(ctx.spell_traps(ctx.opp)).collect();
@@ -106,8 +117,8 @@ impl Strategy for Harpie {
             if let Some(i) = t.activate(HUNTING_GROUND) {
                 return t.pick(i);
             }
-            // Harpie Queen fetches it.
-            if !ctx.in_hand(HUNTING_GROUND) {
+            // Harpie Queen fetches it for another Lady: alone she is Summoned.
+            if !ctx.in_hand(HUNTING_GROUND) && Self::another_lady(t) {
                 if let Some(i) = t.activate_from(HARPIE_QUEEN, Location::Hand) {
                     return t.pick(i);
                 }
