@@ -142,6 +142,23 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // and has none: it is then given no union state, and is an equip with no
     // limit, as the engine takes one.
     ("proc_union.lua", include_str!("../scripts/proc_union.lua")),
+    // Skill Successor: Junk Collector banishes itself as its cost to use a Normal Trap's effect,
+    // and can be the only monster that effect could target: what it resolves on is then none,
+    // read as a card.
+    ("c73729209.lua", include_str!("../scripts/c73729209.lua")),
+    // Arcane Archer of the Forest: the Plant its cost Tributes can take with it the only Spell
+    // or Trap Card it could target (Super Solar Nutrient goes as its Cherry Inmato leaves), and
+    // what it resolves on is then none, read as a card.
+    ("c55001420.lua", include_str!("../scripts/c55001420.lua")),
+    // Nordic Relic Gungnir returns the monster its cost banished at the second of its player's
+    // End Phases, and a card that uses its effect without its cost has banished none (Fake
+    // Feather): none is then returned.
+    ("c15286412.lua", include_str!("../scripts/c15286412.lua")),
+    // The Equip Cards' shared procedure: the card itself, once on the field, can leave no target to
+    // be found (Falling Down takes a monster, and under Spatial Collapse, which allows a player five
+    // cards, there is no room for one beside it), and what it resolves on is then none, read as a
+    // card.
+    ("proc_equip.lua", include_str!("../scripts/proc_equip.lua")),
 ];
 
 #[cfg(test)]
@@ -473,6 +490,46 @@ mod tests {
                 &["\tlocal eset={c:GetCardEffect(EFFECT_UNION_LIMIT)}"],
                 &["\tlocal eset={c:GetCardEffect(EFFECT_UNION_LIMIT)}", "\tif #eset==0 then return end"],
             )],
+        ),
+        (
+            "c73729209.lua",
+            &[
+                (
+                    41,
+                    &["\tif tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
+                ),
+            ],
+        ),
+        (
+            "c55001420.lua",
+            &[
+                (
+                    50,
+                    &["\tif tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c15286412.lua",
+            &[
+                (
+                    62,
+                    &["\tif ct==0 then Duel.ReturnToField(e:GetLabelObject(),POS_FACEUP_ATTACK) end"],
+                    &["\tlocal tc=e:GetLabelObject()", "\tif ct==0 and type(tc)==\"Card\" then Duel.ReturnToField(tc,POS_FACEUP_ATTACK) end"],
+                ),
+            ],
+        ),
+        (
+            "proc_equip.lua",
+            &[
+                (
+                    63,
+                    &["\t\t\t\tif tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
+                    &["\t\t\t\tif tc and tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
+                ),
+            ],
         ),
     ];
 
