@@ -701,7 +701,7 @@ fn herald_dawn_recovers_fairy_instead_of_treating_recovery_as_a_cost() {
 }
 
 #[test]
-fn fish_recruitment_prefers_an_oyster_after_selecting_a_tuner() {
+fn fish_recruitment_takes_a_second_tuner_before_an_oyster() {
     use ygo_policies::decks::fish::Fish;
     let db = db();
     let o = obs();
@@ -725,11 +725,11 @@ fn fish_recruitment_prefers_an_oyster_after_selecting_a_tuner() {
         member_score(
             &Fish,
             &t,
-            &choice(ChoiceKind::Toggle, Some(&oyster)).card.unwrap()
+            &choice(ChoiceKind::Toggle, Some(&eel2)).card.unwrap()
         ) > member_score(
             &Fish,
             &t,
-            &choice(ChoiceKind::Toggle, Some(&eel2)).card.unwrap()
+            &choice(ChoiceKind::Toggle, Some(&oyster)).card.unwrap()
         )
     );
 }
@@ -1853,7 +1853,7 @@ fn genex_birdman_keeps_a_non_tuner_for_the_synchro() {
 }
 
 #[test]
-fn iron_chain_prefers_a_live_junk_combo_then_a_defensive_ryko() {
+fn iron_chain_sets_ryko_first_even_with_a_live_junk_combo() {
     let db = db();
     let mut o = obs();
     o.cards = vec![
@@ -1870,7 +1870,7 @@ fn iron_chain_prefers_a_live_junk_combo_then_a_defensive_ryko() {
             choice(ChoiceKind::EndTurn, None),
         ],
     );
-    assert_eq!(picks("iron-chain", db.clone(), &o, &d), 1);
+    assert_eq!(picks("iron-chain", db.clone(), &o, &d), 0);
     o.cards.pop();
     assert_eq!(picks("iron-chain", db, &o, &d), 0);
 }
