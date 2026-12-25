@@ -159,6 +159,17 @@ pub(crate) const SCRIPT_FIXES: &[(&str, &str)] = &[
     // cards, there is no room for one beside it), and what it resolves on is then none, read as a
     // card.
     ("proc_equip.lua", include_str!("../scripts/proc_equip.lua")),
+    // Magna-Slash Dragon: the Continuous Spell its cost sends can take with it the only Spell or Trap
+    // Card it could target (Five-Headed Dragon goes as the Future Fusion that brought it leaves, and the
+    // other player's Equip Card with it), and what it resolves on is then none, read as a card.
+    ("c72903645.lua", include_str!("../scripts/c72903645.lua")),
+    // Blackwing - Bombardment: the monster its cost Tributes can take with it the only Synchro Monster
+    // it could target (Widespread Dud destroys the one of its two monsters as the other leaves), and
+    // what it resolves on is then none, read as a card.
+    ("c25435080.lua", include_str!("../scripts/c25435080.lua")),
+    // Safe Zone stays on the field when its monster becomes an Xyz Material, which has not left the
+    // field, and holds none from then on: whose monster it holds is asked of a card that is not there.
+    ("c38296564.lua", include_str!("../scripts/c38296564.lua")),
 ];
 
 #[cfg(test)]
@@ -528,6 +539,36 @@ mod tests {
                     63,
                     &["\t\t\t\tif tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
                     &["\t\t\t\tif tc and tc:IsRelateToEffect(e) and tc:IsFaceup() then"],
+                ),
+            ],
+        ),
+        (
+            "c72903645.lua",
+            &[
+                (
+                    38,
+                    &["\tif tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c25435080.lua",
+            &[
+                (
+                    45,
+                    &["\tif tc:IsFaceup() and tc:IsRelateToEffect(e) then"],
+                    &["\tif tc and tc:IsFaceup() and tc:IsRelateToEffect(e) then"],
+                ),
+            ],
+        ),
+        (
+            "c38296564.lua",
+            &[
+                (
+                    61,
+                    &["\treturn e:GetHandler():GetFlagEffect(id)>0 and e:GetHandler():GetFlagEffectLabel(id)==e:GetHandler():GetFirstCardTarget():GetControler()"],
+                    &["\tlocal tc=e:GetHandler():GetFirstCardTarget()", "\treturn tc and e:GetHandler():GetFlagEffect(id)>0 and e:GetHandler():GetFlagEffectLabel(id)==tc:GetControler()"],
                 ),
             ],
         ),
