@@ -28,8 +28,13 @@ impl Clone for Layers {
 }
 
 impl Strategy for Layers {
+    /// The first to hide the play or to claim it decides.
     fn leaves(&self, t: &Turn, choice: &Choice) -> bool {
-        self.0.iter().any(|s| s.leaves(t, choice))
+        let decides = self.0.iter().find(|s| s.leaves(t, choice) || s.times(t, choice));
+        decides.map_or(false, |s| s.leaves(t, choice))
+    }
+    fn times(&self, t: &Turn, choice: &Choice) -> bool {
+        self.0.iter().any(|s| s.times(t, choice))
     }
     fn value(&self, ctx: &Ctx, code: u32) -> Option<i32> {
         self.0.iter().find_map(|s| s.value(ctx, code))
@@ -141,6 +146,15 @@ mod tests {
         }
     }
 
+    /// Plays one card at its own time.
+    #[derive(Clone)]
+    struct Times(u32);
+    impl Strategy for Times {
+        fn times(&self, _: &Turn, choice: &Choice) -> bool {
+            choice.code() == Some(self.0)
+        }
+    }
+
     /// Activates the first card it is shown.
     #[derive(Clone)]
     struct Eager;
@@ -215,6 +229,10 @@ mod tests {
         assert_eq!(pilot(vec![Box::new(Eager)]).choose(&observation(), &decision), 0);
         assert_eq!(pilot(vec![Box::new(Eager), Box::new(Knows(7, 0))]).choose(&observation(), &decision), 2);
         assert_eq!(pilot(vec![Box::new(Eager), Box::new(Knows(7, 0)), Box::new(Knows(9, 0))]).choose(&observation(), &decision), 3);
+        // A strategy above that times the card itself keeps it in sight, and
+        // one above that one hides it all the same.
+        assert_eq!(pilot(vec![Box::new(Eager), Box::new(Times(7)), Box::new(Knows(7, 0))]).choose(&observation(), &decision), 0);
+        assert_eq!(pilot(vec![Box::new(Eager), Box::new(Knows(7, 0)), Box::new(Times(7))]).choose(&observation(), &decision), 2);
         // Where nothing else is offered, nothing is left.
         let forced = idle(vec![choice(ChoiceKind::Activate, Some(7))]);
         assert_eq!(pilot(vec![Box::new(Eager), Box::new(Knows(7, 0))]).choose(&observation(), &forced), 0);

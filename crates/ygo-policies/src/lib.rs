@@ -166,9 +166,10 @@ pub mod registry {
         build: |db, seed| Box::new(Forkable(Agent::seeded(crate::generic::Generic, db, seed))),
     };
 
-    /// A pilot made of strategies one over another.
-    pub fn layered(layers: Layers, db: Arc<dyn CardDatabase>, seed: u64) -> Box<dyn Policy> {
-        Box::new(Forkable(Agent::seeded(layers, db, seed)))
+    /// A pilot made of strategies one over another, told the Main Deck it
+    /// plays (`list`, empty where nobody knows it).
+    pub fn layered(layers: Layers, db: Arc<dyn CardDatabase>, seed: u64, list: &[u32]) -> Box<dyn Policy> {
+        Box::new(Forkable(Agent::seeded(layers, db, seed).with_list(list)))
     }
 
     pub fn create(id: &str, db: Arc<dyn CardDatabase>) -> Option<Box<dyn Policy>> {
@@ -257,6 +258,27 @@ mod tests {
             description: 0,
             place: None,
         }
+    }
+
+    /// A player knows what their Deck was made of: what is left in it is that
+    /// less what is in sight, whoever's side of the field it lies on.
+    #[test]
+    fn our_deck_holds_what_we_brought_less_what_we_see() {
+        let db = MemoryCards::default();
+        let mut obs = observation();
+        obs.cards = vec![
+            card(0, Location::Hand, 0, 7, false),
+            card(0, Location::Graveyard, 0, 7, true),
+            card(1, Location::Graveyard, 0, 7, true),
+            card(0, Location::Extra, 0, 8, false),
+            CardView { code: None, ..card(0, Location::Banished, 0, 0, false) },
+        ];
+        let told = crate::ctx::Ctx::new(&obs, &db).with_list(&[7, 7, 7, 8, 9]);
+        assert_eq!([7, 8, 9, 10].map(|code| told.left(code)), [1, 1, 1, 0]);
+        assert_eq!(told.count_in(0, Location::Deck, 7), 1);
+        assert_eq!(told.count_in(1, Location::Deck, 7), 0);
+        // Where nobody told it, a Deck holds what the host shows of it.
+        assert_eq!(crate::ctx::Ctx::new(&obs, &db).count_in(0, Location::Deck, 7), 0);
     }
 
     /// Breaking the opponent's attack lock must never sweep our own lock away.

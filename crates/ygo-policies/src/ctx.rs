@@ -37,11 +37,20 @@ pub struct Ctx<'a> {
     pub db: &'a dyn CardDatabase,
     pub me: u8,
     pub opp: u8,
+    /// Our own Main Deck as we brought it, a passcode for each card. Empty
+    /// where nobody told it: a host shows what a Deck holds only when a
+    /// search opens it.
+    pub list: &'a [u32],
 }
 
 impl<'a> Ctx<'a> {
     pub fn new(obs: &'a Observation, db: &'a dyn CardDatabase) -> Self {
-        Ctx { obs, db, me: obs.me, opp: obs.opponent() }
+        Ctx { obs, db, me: obs.me, opp: obs.opponent(), list: &[] }
+    }
+
+    /// The same decision for a player who knows what their Deck was made of.
+    pub fn with_list(self, list: &'a [u32]) -> Self {
+        Ctx { list, ..self }
     }
 
     pub fn data(&self, code: u32) -> &'a CardData {
@@ -104,7 +113,25 @@ impl<'a> Ctx<'a> {
     }
 
     pub fn count_in(&self, controller: u8, location: Location, code: u32) -> usize {
+        if location == Location::Deck && controller == self.me && !self.list.is_empty() {
+            return self.left(code);
+        }
         self.pile(controller, location).iter().filter(|c| self.is(c, code)).count()
+    }
+
+    /// How many copies of a card our Deck can still hold: those of the list we
+    /// brought, less the ones in sight. One that lies face-down among our
+    /// banished cards, or with them, still counts.
+    pub fn left(&self, code: u32) -> usize {
+        let code = self.canonical(code);
+        let same = |held: u32| self.canonical(held) == code;
+        let brought = self.list.iter().filter(|&&held| same(held)).count();
+        let seen = self.obs.cards.iter().filter(|card| {
+            card.at.controller == self.me
+                && !matches!(card.at.location, Location::Deck | Location::Extra)
+                && card.code.map_or(false, same)
+        });
+        brought.saturating_sub(seen.count())
     }
 
     pub fn face_up_on_field(&self, controller: u8, code: u32) -> bool {

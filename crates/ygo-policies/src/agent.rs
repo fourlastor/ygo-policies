@@ -254,6 +254,13 @@ pub struct Turn<'a> {
 }
 
 impl<'a> Turn<'a> {
+    /// The plan of our Main Phase decides here: at its commands, and at the
+    /// chain windows in which nothing has happened yet. A play that is to
+    /// wait ([`Strategy::leaves`]) has to wait at both.
+    pub fn planning(&self) -> bool {
+        self.decision.kind == DecisionKind::Idle || open_window(self)
+    }
+
     pub fn choices(&self) -> impl Iterator<Item = (usize, &'a Choice)> + 'a {
         self.decision.choices.iter().enumerate()
     }
@@ -346,6 +353,11 @@ pub trait Strategy: Send {
     /// Leave this Summon, Set, activation, attack or change of position alone
     /// for now: no rule, shared or the deck's own, sees it at this decision.
     fn leaves(&self, t: &Turn, choice: &Choice) -> bool {
+        false
+    }
+    /// We time this play ourselves: a strategy below that would leave it alone
+    /// ([`Strategy::leaves`]) does not hide it.
+    fn times(&self, t: &Turn, choice: &Choice) -> bool {
         false
     }
     /// Worth of keeping one of our own cards (costs, searches, trades).
@@ -464,6 +476,8 @@ pub struct Agent<S> {
     pub strategy: S,
     db: Arc<dyn CardDatabase>,
     memory: Memory,
+    /// Our own Main Deck, where the host tells it ([`Ctx::list`]).
+    list: Vec<u32>,
 }
 
 impl<S: Strategy> Agent<S> {
@@ -473,7 +487,17 @@ impl<S: Strategy> Agent<S> {
 
     /// An agent whose ties are broken by a generator seeded with `seed`.
     pub fn seeded(strategy: S, db: Arc<dyn CardDatabase>, seed: u64) -> Self {
-        Agent { strategy, db, memory: Memory { ties: TieBreak::new(seed), ..Memory::default() } }
+        Agent {
+            strategy,
+            db,
+            memory: Memory { ties: TieBreak::new(seed), ..Memory::default() },
+            list: Vec::new(),
+        }
+    }
+
+    /// The same agent, told the Main Deck it plays.
+    pub fn with_list(self, list: &[u32]) -> Self {
+        Agent { list: list.to_vec(), ..self }
     }
 
     fn prepare_choice(&mut self, obs: &Observation, decision: &Decision) {
@@ -515,7 +539,7 @@ impl<S: Strategy> Policy for Agent<S> {
         self.prepare_choice(obs, decision);
         let db = self.db.clone();
         let offered = decision;
-        let mut t = Turn { ctx: Ctx::new(obs, db.as_ref()), decision, memory: &mut self.memory };
+        let mut t = Turn { ctx: Ctx::new(obs, db.as_ref()).with_list(&self.list), decision, memory: &mut self.memory };
         let s = &mut self.strategy;
         let left: Vec<usize> = t.choices().filter(|(_, c)| c.kind.is_a_play() && s.leaves(&t, c)).map(|(i, _)| i).collect();
         let rest = (!left.is_empty()).then(|| Decision {
@@ -550,7 +574,7 @@ impl<S: Strategy> Policy for Agent<S> {
     fn commit_choice(&mut self, obs: &Observation, decision: &Decision, index: usize) -> bool {
         let Some(choice) = decision.choices.get(index) else { return false };
         self.prepare_choice(obs, decision);
-        let mut t = Turn { ctx: Ctx::new(obs, self.db.as_ref()), decision, memory: &mut self.memory };
+        let mut t = Turn { ctx: Ctx::new(obs, self.db.as_ref()).with_list(&self.list), decision, memory: &mut self.memory };
         // The previous action's targets cannot be reused for a different
         // activation or attack. Follow-up selections can score the new targets.
         if matches!(choice.kind, ChoiceKind::Activate | ChoiceKind::Attack) {
