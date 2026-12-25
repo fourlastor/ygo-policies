@@ -3524,6 +3524,32 @@ mod tests {
         assert_eq!(policy.choose(&obs, &search), 2);
     }
 
+    /// Whoever searches is Normal Summoned before the Ritual Summon, and is
+    /// then its Tribute.
+    #[test]
+    fn gishki_searches_before_the_ritual_summon() {
+        use crate::cards::types;
+        const OGRE: u32 = 57272170;
+        const MIRROR: u32 = 46159582;
+        const CHAIN: u32 = 66399675;
+        const NOELLIA: u32 = 63942761;
+        let mut ritual = creature(OGRE, 8, 2800, 2800, 0x3a);
+        ritual.1.kind |= types::RITUAL;
+        let db = Arc::new(MemoryCards([ritual, printed(MIRROR, types::SPELL | types::RITUAL, 0),
+            creature(CHAIN, 4, 1800, 1000, 0x3a), creature(NOELLIA, 4, 1700, 1000, 0x3a)].into_iter().collect()));
+        let mut policy = crate::registry::create("gishki", db).unwrap();
+        let mut obs = observation();
+        obs.cards = [OGRE, MIRROR, CHAIN, NOELLIA].into_iter().enumerate().map(|(i, code)| card(0, Location::Hand, i as u32, code, false)).collect();
+        let mut idle = decide(DecisionKind::Idle, None, vec![activate(MIRROR, Location::Hand, 1), from_hand(ChoiceKind::NormalSummon, NOELLIA, 3),
+            from_hand(ChoiceKind::NormalSummon, CHAIN, 2), choice(ChoiceKind::EndTurn)]);
+        assert_eq!(policy.choose(&obs, &idle), 2);
+        idle.choices.remove(2);
+        assert_eq!(policy.choose(&obs, &idle), 0, "Noellia searches nothing: the Ritual Summon does not wait for her");
+        obs.cards[2] = monster(0, 0, Some(CHAIN), Position::FACE_UP_ATTACK, 1800, 1000);
+        let tribute = select_one(Hint::Release, vec![toggle(Location::Hand, 3, NOELLIA), toggle(Location::MonsterZone, 0, CHAIN)]);
+        assert_eq!(policy.choose(&obs, &tribute), 1);
+    }
+
     #[test]
     fn gishki_recovers_a_spare_ritual_monster() {
         use crate::cards::types;

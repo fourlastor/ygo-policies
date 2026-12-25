@@ -53,6 +53,12 @@ impl Gishki {
     fn hand_has(ctx: &Ctx, pred: impl Fn(u32) -> bool) -> bool {
         ctx.hand().iter().filter_map(|c| c.code).any(|c| pred(ctx.canonical(c)))
     }
+
+    /// The Normal Summon that finds a card before the Ritual Summon, and is
+    /// then its Tribute instead of a card from the hand.
+    fn searcher(t: &Turn) -> Option<usize> {
+        [ABYSS, CHAIN].into_iter().find_map(|code| t.find(ChoiceKind::NormalSummon, Some(code), Some(Location::Hand)))
+    }
 }
 
 impl Strategy for Gishki {
@@ -91,9 +97,10 @@ impl Strategy for Gishki {
         if let Some(i) = t.activate(PREPARATION) {
             return t.pick(i);
         }
-        // The Ritual Summon itself (only offered when the Levels can be paid).
+        // The Ritual Summon itself (only offered when the Levels can be paid),
+        // after whoever searches.
         if let Some(i) = t.activate_from(AQUAMIRROR, Location::Hand).or_else(|| t.activate_from(AQUAMIRROR, Location::SpellTrapZone)) {
-            return t.pick(i);
+            return t.pick(Self::searcher(t).unwrap_or(i));
         }
         let ritual_monster_in_hand = Self::hand_has(&ctx, |c| Self::ritual_monster(&ctx, c));
         let ritual_spell_in_hand = Self::hand_has(&ctx, |c| Self::ritual_spell(&ctx, c));
