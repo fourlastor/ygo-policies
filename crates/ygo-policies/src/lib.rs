@@ -2595,6 +2595,24 @@ mod tests {
         assert_eq!(search.choices[policy.choose(&obs, &search)].code(), Some(HURRICANE));
     }
 
+    /// Ojamagic searches the Trio as it leaves the hand: whatever asks for a
+    /// card gets it first, the hand limit too.
+    #[test]
+    fn ojamagic_is_the_first_card_discarded() {
+        use crate::cards::types;
+        const MAGIC: u32 = 24643836;
+        const GREEN: u32 = 12482652;
+        const ALLIANCE: u32 = 46910446;
+        let db = Arc::new(MemoryCards([printed(MAGIC, types::SPELL, 0xf), printed(ALLIANCE, types::SPELL | types::EQUIP, 0), creature(GREEN, 2, 0, 1000, 0xf)].into_iter().collect()));
+        let mut policy = crate::registry::create("ojama", db).unwrap();
+        let mut obs = observation();
+        obs.cards = [ALLIANCE, MAGIC, GREEN].into_iter().enumerate().map(|(i, code)| card(0, Location::Hand, i as u32, code, false)).collect();
+        for hint in [Hint::Discard, Hint::ToGraveyard] {
+            let discard = select_one(hint, vec![toggle(Location::Hand, 0, ALLIANCE), toggle(Location::Hand, 1, MAGIC), toggle(Location::Hand, 2, GREEN)]);
+            assert_eq!(policy.choose(&obs, &discard), 1);
+        }
+    }
+
     #[test]
     fn ojama_country_revives_fusions_and_exposes_the_stat_swap() {
         use crate::cards::types;

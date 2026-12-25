@@ -305,6 +305,12 @@ impl Strategy for Ojama {
         }
         let code = member.code.map(|c| ctx.canonical(c))?;
         let worth = value(self, &ctx, Some(code), None) as f64;
+        // Ojamagic is the first card discarded, for the hand limit too: sent
+        // to the Graveyard it searches the Trio, held it does nothing.
+        let discarded = member.at.location == Location::Hand && matches!(t.decision.hint, Hint::Discard | Hint::ToGraveyard);
+        if code == OJAMAGIC && discarded {
+            return Some(5000.0);
+        }
         // Blue finds a working engine: Country revives Blue, discarding
         // Ojamagic to obtain the three Normal Ojamas. Hurricane alone does
         // nothing until all three names can reach the field.
@@ -324,10 +330,6 @@ impl Strategy for Ojama {
             });
         }
         match t.memory.last_activated.map(|c| ctx.canonical(c)) {
-            // Ojama Country's cost: Ojamagic searches the Trio on its way.
-            Some(OJAMA_COUNTRY) if member.at.location == Location::Hand && t.decision.hint.is_cost() => {
-                return Some(if code == OJAMAGIC { 5000.0 } else { -worth });
-            }
             // Revive a fusion's attacker, a Hurricane piece, or Blue to
             // search again. A stray Normal Ojama needs a concrete payoff.
             Some(OJAMA_COUNTRY) if member.at.location == Location::Graveyard => {
@@ -340,10 +342,6 @@ impl Strategy for Ojama {
                 let sweep = t.memory.last_activated.map(|c| ctx.canonical(c)) == Some(ARMED_DRAGON_LV7);
                 let chosen = self.dragon_cost(&ctx, sweep).map(|(card, _)| card.at);
                 return Some(if chosen == Some(member.at) { 5000.0 } else { -worth });
-            }
-            // XYZ-Dragon Cannon's discard.
-            Some(XYZ_DRAGON_CANNON) if member.at.location == Location::Hand => {
-                return Some(if code == OJAMAGIC { 5000.0 } else { -worth });
             }
             _ => {}
         }
